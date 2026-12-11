@@ -231,6 +231,7 @@ export async function markPaymentSuccess(params: {
   studentName?: string;
   planId?: 'monthly' | 'term' | 'annual';
   amountPesewas?: number;
+  paidAt?: string;
   source: 'webhook' | 'verify';
 }): Promise<{ granted: boolean; alreadyProcessed: boolean; payment: PaymentRecord | null }> {
   const existing = await getPaymentByReference(params.reference);
@@ -242,7 +243,7 @@ export async function markPaymentSuccess(params: {
   const resolvedPlanId =
     existing?.planId ||
     params.planId ||
-    (params.amountPesewas && params.amountPesewas >= 18000
+    (params.amountPesewas && params.amountPesewas >= 12000
       ? 'annual'
       : params.amountPesewas && params.amountPesewas >= 6000
       ? 'term'
@@ -299,6 +300,7 @@ export async function markPaymentSuccess(params: {
       amountGhs: plan.amountGhs,
       planId: plan.id,
       validityDays: plan.validityDays,
+      paidAt: params.paidAt,
       skipAccessGrant: Boolean(grantRes?.granted || grantRes?.alreadyProcessed),
     });
 

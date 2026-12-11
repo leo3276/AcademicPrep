@@ -236,15 +236,18 @@ export async function fetchStudentsForAdmin(): Promise<any[]> {
     from += batchSize;
   }
 
+  const nowMs = Date.now();
   return allRows.map((s: any) => {
     const rawExpires = s.access_expires_at || null;
-    const isLegacy = !rawExpires || new Date(rawExpires).getTime() < LEGACY_PASS_EXPIRY_CUTOFF_MS;
+    const expiryMs = rawExpires ? new Date(rawExpires).getTime() : 0;
+    const isLegacy = !rawExpires || expiryMs < LEGACY_PASS_EXPIRY_CUTOFF_MS;
+    const isExpired = !isLegacy && expiryMs <= nowMs;
     return {
       id: s.id,
       phone: s.phone_number,
       name: s.full_name,
       level: s.current_level,
-      accessType: isLegacy ? 'Free Trial' : s.access_type,
+      accessType: isLegacy ? 'Free Trial' : isExpired ? 'Expired' : 'Full Pass',
       accessExpiresAt: isLegacy ? null : rawExpires,
       lastActive: s.last_active_at,
       topicsCompleted: s.topics_completed_count || 0,
@@ -534,9 +537,8 @@ export async function adminGrantAccess(
     };
   }
 
-  const currentExpiry = existing.access_expires_at ? new Date(existing.access_expires_at).getTime() : 0;
-  const baseTime = Math.max(currentExpiry, Date.now());
-  const expiresAt = new Date(baseTime + days * 24 * 60 * 60 * 1000).toISOString();
+  // Prevent accidental double-click stacking: anchor grant directly from present time
+  const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
 
   const { data, error } = await supabaseAdmin
     .from('students')

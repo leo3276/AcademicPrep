@@ -160,7 +160,7 @@ export default function HomePage() {
                 </h3>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed max-w-3xl">
-                Free accounts include the first 3 curriculum topics per subject (and first 2 slides per University course). Unlock a Full Pass via Mobile Money (GH₵ 30 Monthly, GH₵ 60 Term, or GH₵ 180 Annual) for all topics, WAEC past questions, trial mocks, weekly exams, and study timetables.
+                Free accounts include the first 3 curriculum topics per subject. Unlock a Full Pass via Mobile Money (GH₵ 30 for 30 Days, GH₵ 60 for 90 Days, or GH₵ 120 for 180 Days) for all topics, WAEC past questions, trial mocks, weekly exams, and study timetables.
               </p>
             </div>
           </div>

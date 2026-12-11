@@ -1523,7 +1523,14 @@ export default function AdminDashboardPage() {
     );
   }
 
-  // Metrics
+  // Metrics & Exact Paystack Revenue -> Student Expiry Reconciliation
+  // Rule: GH₵ 30 = 30 days, GH₵ 60 = 90 days, GH₵ 120 = 180 days
+  const getPassDaysForAmount = (amtGhs: number): number => {
+    if (amtGhs >= 120) return 180;
+    if (amtGhs >= 60) return 90;
+    return 30;
+  };
+
   const metrics = getAdminMetrics();
   const approvedMomoClaims = momoClaims.filter((c) => c.status === 'APPROVED');
   const confirmedMomoRevenueGhs = approvedMomoClaims.reduce(
@@ -1531,14 +1538,107 @@ export default function AdminDashboardPage() {
     0
   );
   const totalConfirmedRevenueGhs = metrics.totalCashFlowGhs + confirmedMomoRevenueGhs;
+
+  const nowMs = Date.now();
+  const paystackPassByPhone = (() => {
+    const grouped = new Map<string, typeof approvedMomoClaims>();
+    const seenRefs = new Set<string>();
+    for (const c of approvedMomoClaims) {
+      const refKey = String(c.transactionId || c.id).toLowerCase();
+      if (seenRefs.has(refKey)) continue;
+      seenRefs.add(refKey);
+      const list = grouped.get(c.studentPhone) || [];
+      list.push(c);
+      grouped.set(c.studentPhone, list);
+    }
+
+    const result = new Map<
+      string,
+      { paidAtIso: string; expiresAtIso: string; planDays: number; amountGhs: number }
+    >();
+
+    for (const [phone, list] of grouped.entries()) {
+      const sorted = [...list].sort(
+        (a, b) =>
+          new Date(a.approvedAt || a.createdAt).getTime() -
+          new Date(b.approvedAt || b.createdAt).getTime()
+      );
+      let expiryMs = 0;
+      let latestPaidIso = '';
+      let latestPlanDays = 30;
+      let latestAmt = 30;
+      for (const c of sorted) {
+        const paidDate = new Date(c.approvedAt || c.createdAt);
+        const paidMs = paidDate.getTime();
+        if (Number.isNaN(paidMs)) continue;
+        const amt = Number(c.amountGhs || 30);
+        const days = getPassDaysForAmount(amt);
+        const baseMs = Math.max(expiryMs, paidMs);
+        expiryMs = baseMs + days * 24 * 60 * 60 * 1000;
+        latestPaidIso = paidDate.toISOString();
+        latestPlanDays = days;
+        latestAmt = amt;
+      }
+      if (expiryMs > 0) {
+        result.set(phone, {
+          paidAtIso: latestPaidIso,
+          expiresAtIso: new Date(expiryMs).toISOString(),
+          planDays: latestPlanDays,
+          amountGhs: latestAmt,
+        });
+      }
+    }
+    return result;
+  })();
+
+  const reconciledStudents = students.map((s) => {
+    const ps = paystackPassByPhone.get(s.phone);
+    if (ps) {
+      const expMs = new Date(ps.expiresAtIso).getTime();
+      const isActive = expMs > nowMs;
+      return {
+        ...s,
+        accessType: (isActive ? 'Full Pass' : 'Expired') as AdminStudentDetail['accessType'],
+        accessExpiresAt: ps.expiresAtIso,
+        paidAtIso: ps.paidAtIso,
+        planDays: ps.planDays,
+      };
+    }
+    // Non-Paystack student: check live expiry against present time
+    if (s.accessExpiresAt) {
+      const expMs = new Date(s.accessExpiresAt).getTime();
+      const maxValidMs = nowMs + 185 * 24 * 60 * 60 * 1000;
+      if (Number.isNaN(expMs) || expMs > maxValidMs) {
+        return {
+          ...s,
+          accessType: 'Free Trial' as AdminStudentDetail['accessType'],
+          accessExpiresAt: undefined,
+          paidAtIso: undefined as string | undefined,
+          planDays: undefined as number | undefined,
+        };
+      }
+      return {
+        ...s,
+        accessType: (expMs > nowMs ? 'Full Pass' : 'Expired') as AdminStudentDetail['accessType'],
+        paidAtIso: undefined as string | undefined,
+        planDays: undefined as number | undefined,
+      };
+    }
+    return {
+      ...s,
+      paidAtIso: undefined as string | undefined,
+      planDays: undefined as number | undefined,
+    };
+  });
+
   const jhs3TopicsCount = JHS_CURRICULUM_TOPICS.filter(t => t.level === 'JHS 3').length;
   const totalTopicsAvailable = JHS_CURRICULUM_TOPICS.length;
-  const activePaidStudentsCount = students.filter(s => s.accessType === 'Full Pass').length;
-  const freeTrialStudentsCount = students.filter(s => s.accessType === 'Free Trial').length;
-  const expiredStudentsCount = students.filter(s => s.accessType === 'Expired').length;
-  const totalCompletedTopicsSum = students.reduce((acc, s) => acc + s.topicsCompleted, 0);
-  const overallAvgScore = students.length > 0
-    ? Math.round(students.reduce((acc, s) => acc + (s.avgScorePercentage || 0), 0) / students.length)
+  const activePaidStudentsCount = reconciledStudents.filter(s => s.accessType === 'Full Pass').length;
+  const freeTrialStudentsCount = reconciledStudents.filter(s => s.accessType === 'Free Trial').length;
+  const expiredStudentsCount = reconciledStudents.filter(s => s.accessType === 'Expired').length;
+  const totalCompletedTopicsSum = reconciledStudents.reduce((acc, s) => acc + s.topicsCompleted, 0);
+  const overallAvgScore = reconciledStudents.length > 0
+    ? Math.round(reconciledStudents.reduce((acc, s) => acc + (s.avgScorePercentage || 0), 0) / reconciledStudents.length)
     : 0;
 
   // Student Access Controls (server-verified administrator actions)
@@ -1678,8 +1778,13 @@ export default function AdminDashboardPage() {
   };
 
   const exportStudentsCSV = () => {
-    const header = 'Name,Phone,Level,Access Type,Expires At,Topics Completed,Avg Score\n';
-    const rows = students.map(s => `"${s.name}",${s.phone},${s.level},${s.accessType},${s.accessExpiresAt || 'N/A'},${s.topicsCompleted},${s.avgScorePercentage}%`).join('\n');
+    const header = 'Name,Phone,Level,Access Type,Paid At,Expires At,Days Left,Topics Completed,Avg Score\n';
+    const rows = reconciledStudents.map(s => {
+      const daysLeft = s.accessExpiresAt
+        ? Math.max(0, Math.floor((new Date(s.accessExpiresAt).getTime() - nowMs) / (1000 * 60 * 60 * 24)))
+        : 'N/A';
+      return `"${s.name}",${s.phone},${s.level},${s.accessType},${s.paidAtIso || 'N/A'},${s.accessExpiresAt || 'N/A'},${daysLeft},${s.topicsCompleted},${s.avgScorePercentage}%`;
+    }).join('\n');
     const blob = new Blob([header + rows], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1696,7 +1801,7 @@ export default function AdminDashboardPage() {
   );
 
   // Filtered Students
-  const filteredStudents = students.filter(s => {
+  const filteredStudents = reconciledStudents.filter(s => {
     const matchesSearch = s.name.toLowerCase().includes(studentSearch.toLowerCase()) || s.phone.includes(studentSearch);
     const matchesFilter = studentAccessFilter === 'ALL' || s.accessType === studentAccessFilter;
     return matchesSearch && matchesFilter;
@@ -2332,24 +2437,33 @@ export default function AdminDashboardPage() {
                           <td className="px-4 py-3 font-mono text-slate-600">
                             {st.accessExpiresAt ? (() => {
                               const expDate = new Date(st.accessExpiresAt);
-                              const ms = expDate.getTime() - Date.now();
-                              const exactExpiry = expDate.toLocaleString('en-GB', {
+                              const ms = expDate.getTime() - nowMs;
+                              const fmtShort: Intl.DateTimeFormatOptions = {
                                 day: '2-digit',
                                 month: 'short',
                                 year: 'numeric',
                                 hour: '2-digit',
                                 minute: '2-digit',
-                                second: '2-digit',
                                 hour12: true,
-                              });
+                              };
+                              const exactExpiry = expDate.toLocaleString('en-GB', fmtShort);
+                              const paidText = st.paidAtIso
+                                ? new Date(st.paidAtIso).toLocaleString('en-GB', fmtShort)
+                                : null;
                               if (ms <= 0) {
+                                const daysAgo = Math.floor(Math.abs(ms) / (1000 * 60 * 60 * 24));
                                 return (
                                   <div>
                                     <span className="text-rose-600 font-sans font-semibold text-xs block">
-                                      Expired
+                                      Expired {daysAgo > 0 ? `(${daysAgo}d ago)` : '(today)'}
                                     </span>
+                                    {paidText && (
+                                      <span className="text-[10px] text-slate-400 block">
+                                        Paid: {paidText}
+                                      </span>
+                                    )}
                                     <span className="text-[10px] text-rose-400 block">
-                                      {exactExpiry}
+                                      Exp: {exactExpiry}
                                     </span>
                                   </div>
                                 );
@@ -2357,14 +2471,25 @@ export default function AdminDashboardPage() {
                               const totalHours = Math.floor(ms / (1000 * 60 * 60));
                               const days = Math.floor(totalHours / 24);
                               const hours = totalHours % 24;
-                              const tierTag = days >= 80 ? '(3 Mos)' : days >= 20 ? '(30 Days)' : '';
+                              const tierLabel = st.planDays
+                                ? `(${st.planDays}d Pass)`
+                                : days > 90
+                                ? '(180d Pass)'
+                                : days > 30
+                                ? '(90d Pass)'
+                                : '(30d Pass)';
                               return (
                                 <div>
                                   <span className="font-semibold text-emerald-700 font-sans text-xs block">
-                                    {days > 0 ? `${days}d ${hours}h left` : `${hours}h left`} {tierTag}
+                                    {days > 0 ? `${days}d ${hours}h left` : `${hours}h left`} {tierLabel}
                                   </span>
+                                  {paidText && (
+                                    <span className="text-[10px] text-slate-400 block">
+                                      Paid: {paidText}
+                                    </span>
+                                  )}
                                   <span className="text-[10px] text-slate-500 block">
-                                    {exactExpiry}
+                                    Exp: {exactExpiry}
                                   </span>
                                 </div>
                               );
@@ -2437,8 +2562,8 @@ export default function AdminDashboardPage() {
                     <div className="grid grid-cols-3 gap-2">
                       {[
                         { days: 30, label: 'Monthly', sub: '30 Days (GH₵ 30)' },
-                        { days: 90, label: 'Term Pass', sub: '90 Days / 3 Mos (GH₵ 60)' },
-                        { days: 365, label: 'Annual Pass', sub: '365 Days / 1 Yr (GH₵ 180)' },
+                        { days: 90, label: 'Term Pass', sub: '90 Days (GH₵ 60)' },
+                        { days: 180, label: '6-Month Pass', sub: '180 Days (GH₵ 120)' },
                       ].map((tier) => (
                         <button
                           key={tier.days}
@@ -3342,13 +3467,13 @@ export default function AdminDashboardPage() {
                       setPinValidity(val);
                       if (val === 30) setPinPrice(30);
                       else if (val === 90) setPinPrice(60);
-                      else if (val === 365) setPinPrice(180);
+                      else if (val === 180) setPinPrice(120);
                     }}
                     className="w-full bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-500"
                   >
                     <option value={30}>30 Days (Monthly Pass — GH₵ 30)</option>
-                    <option value={90}>90 Days (Term Pass / 3 Months — GH₵ 60)</option>
-                    <option value={365}>365 Days (Annual Pass / 1 Year — GH₵ 180)</option>
+                    <option value={90}>90 Days (Term Pass — GH₵ 60)</option>
+                    <option value={180}>180 Days (6-Month Pass — GH₵ 120)</option>
                   </select>
                 </div>
 
@@ -3408,49 +3533,57 @@ export default function AdminDashboardPage() {
                     <tr>
                       <th className="px-4 py-2.5">Reference</th>
                       <th className="px-4 py-2.5">Student Phone</th>
-                      <th className="px-4 py-2.5">Payment Method</th>
-                      <th className="px-4 py-2.5">Description</th>
+                      <th className="px-4 py-2.5">Plan</th>
                       <th className="px-4 py-2.5">Amount</th>
-                      <th className="px-4 py-2.5 text-right">Purchased At</th>
+                      <th className="px-4 py-2.5 text-right">Paid At</th>
                       <th className="px-4 py-2.5 text-right">Expires At</th>
+                      <th className="px-4 py-2.5 text-right">Days Left</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-mono">
                     {approvedMomoClaims.map((claim) => {
                       const boughtDate = new Date(claim.approvedAt || claim.createdAt);
                       const amt = Number(claim.amountGhs || 0);
-                      const expiryDate = new Date(boughtDate.getTime());
-                      if (amt >= 180) {
-                        expiryDate.setDate(expiryDate.getDate() + 365);
-                      } else if (amt >= 60) {
-                        expiryDate.setMonth(expiryDate.getMonth() + 3);
-                      } else {
-                        expiryDate.setDate(expiryDate.getDate() + 30);
-                      }
+                      const durationDays = getPassDaysForAmount(amt);
+                      const expiryDate = new Date(boughtDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
                       const fmtOpts: Intl.DateTimeFormatOptions = {
                         day: '2-digit',
                         month: 'short',
                         year: 'numeric',
                         hour: '2-digit',
                         minute: '2-digit',
-                        second: '2-digit',
                         hour12: true,
                       };
-                      const isExpired = expiryDate.getTime() <= Date.now();
+                      const diffMs = expiryDate.getTime() - nowMs;
+                      const isExpired = diffMs <= 0;
+                      const totalHrs = Math.floor(Math.max(0, diffMs) / (1000 * 60 * 60));
+                      const dLeft = Math.floor(totalHrs / 24);
+                      const hLeft = totalHrs % 24;
+                      const dAgo = isExpired ? Math.floor(Math.abs(diffMs) / (1000 * 60 * 60 * 24)) : 0;
                       return (
                         <tr key={`momo-${claim.id}`} className="hover:bg-slate-50/60 transition">
                           <td className="px-4 py-2.5 font-medium text-slate-900">{claim.transactionId || claim.id}</td>
                           <td className="px-4 py-2.5 text-slate-600">{claim.studentPhone}</td>
-                          <td className="px-4 py-2.5 font-sans text-slate-700">Paystack Mobile Money</td>
                           <td className="px-4 py-2.5 font-sans text-slate-600">
-                            {amt >= 180 ? 'Annual Pass (1 Year)' : amt >= 60 ? 'Term Pass (3 Months)' : 'Monthly Pass (30 Days)'}
+                            {durationDays === 180
+                              ? '6-Month Pass (180 Days)'
+                              : durationDays === 90
+                              ? 'Term Pass (90 Days)'
+                              : 'Monthly Pass (30 Days)'}
                           </td>
                           <td className="px-4 py-2.5 text-emerald-700 font-semibold">GH₵ {amt.toFixed(2)}</td>
                           <td className="px-4 py-2.5 text-right text-slate-500 text-[11px]">
                             {boughtDate.toLocaleString('en-GB', fmtOpts)}
                           </td>
-                          <td className={`px-4 py-2.5 text-right text-[11px] font-semibold ${isExpired ? 'text-rose-600' : 'text-emerald-700'}`}>
+                          <td className="px-4 py-2.5 text-right text-slate-700 text-[11px]">
                             {expiryDate.toLocaleString('en-GB', fmtOpts)}
+                          </td>
+                          <td className={`px-4 py-2.5 text-right text-[11px] font-sans font-semibold ${isExpired ? 'text-rose-600' : 'text-emerald-700'}`}>
+                            {isExpired
+                              ? `Expired${dAgo > 0 ? ` (${dAgo}d ago)` : ''}`
+                              : dLeft > 0
+                              ? `${dLeft}d ${hLeft}h left`
+                              : `${hLeft}h left`}
                           </td>
                         </tr>
                       );
@@ -3459,7 +3592,6 @@ export default function AdminDashboardPage() {
                       <tr key={tx.id} className="hover:bg-slate-50/60 transition">
                         <td className="px-4 py-2.5 font-medium text-slate-900">{tx.reference}</td>
                         <td className="px-4 py-2.5 text-slate-600">{tx.studentPhone}</td>
-                        <td className="px-4 py-2.5 font-sans text-slate-700">{tx.paymentMethod}</td>
                         <td className="px-4 py-2.5 font-sans text-slate-600">{tx.description}</td>
                         <td className="px-4 py-2.5 text-slate-900 font-semibold">GH₵ {tx.amountGhs.toFixed(2)}</td>
                         <td className="px-4 py-2.5 text-right text-slate-500 text-[11px]">
@@ -3469,10 +3601,10 @@ export default function AdminDashboardPage() {
                             year: 'numeric',
                             hour: '2-digit',
                             minute: '2-digit',
-                            second: '2-digit',
                             hour12: true,
                           })}
                         </td>
+                        <td className="px-4 py-2.5 text-right text-slate-400 text-[11px]">—</td>
                         <td className="px-4 py-2.5 text-right text-slate-400 text-[11px]">—</td>
                       </tr>
                     ))}

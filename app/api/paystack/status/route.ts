@@ -86,6 +86,7 @@ export async function GET(req: NextRequest) {
             studentName: payment.studentName,
             planId: payment.planId,
             amountPesewas: Number(pData.amount),
+            paidAt: typeof pData?.paid_at === 'string' ? pData.paid_at : undefined,
             source: 'verify',
           });
 

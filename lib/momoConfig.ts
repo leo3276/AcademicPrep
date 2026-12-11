@@ -27,10 +27,10 @@ export const PRICING_PLANS: PricingPlan[] = [
   },
   {
     id: 'annual',
-    label: 'Annual Pass',
-    sublabel: '365 days • Save GH₵ 180',
-    amountGhs: 180,
-    validityDays: 365,
+    label: '6-Month Pass',
+    sublabel: '180 days • Save GH₵ 60',
+    amountGhs: 120,
+    validityDays: 180,
   },
 ];
 
@@ -42,6 +42,13 @@ export const OFFICIAL_MOMO_DETAILS = {
   validityDays: 30,
 };
 
+export function resolveValidityDaysByAmount(amountGhs?: number): number {
+  const amt = Number(amountGhs || 0);
+  if (amt >= 120) return 180;
+  if (amt >= 60) return 90;
+  return 30;
+}
+
 export function resolvePlanById(planId?: string): PricingPlan {
   if (planId === 'annual') return PRICING_PLANS[2];
   if (planId === 'term') return PRICING_PLANS[1];
@@ -49,8 +56,9 @@ export function resolvePlanById(planId?: string): PricingPlan {
 }
 
 export function resolvePlanByAmount(amountGhs?: number): PricingPlan {
-  if (amountGhs === 180 || amountGhs === 280 || amountGhs === 299) return PRICING_PLANS[2];
-  if (amountGhs === 60 || amountGhs === 75) return PRICING_PLANS[1];
+  const amt = Number(amountGhs || 0);
+  if (amt >= 120) return PRICING_PLANS[2];
+  if (amt >= 60) return PRICING_PLANS[1];
   return PRICING_PLANS[0];
 }
 

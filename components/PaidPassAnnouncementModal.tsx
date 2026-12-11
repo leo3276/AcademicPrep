@@ -133,9 +133,9 @@ export default function PaidPassAnnouncementModal() {
                 <div className="text-[10px] text-neutral-300">90 days</div>
               </div>
               <div className="border border-neutral-200 rounded-xl p-2.5">
-                <div className="text-[11px] text-neutral-500">Annual</div>
-                <div className="text-sm font-semibold text-neutral-900 mt-0.5">GH₵ 180</div>
-                <div className="text-[10px] text-neutral-400">365 days</div>
+                <div className="text-[11px] text-neutral-500">6-Month</div>
+                <div className="text-sm font-semibold text-neutral-900 mt-0.5">GH₵ 120</div>
+                <div className="text-[10px] text-neutral-400">180 days</div>
               </div>
             </div>
 

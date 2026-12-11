@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
     const phone = normalizePhone(customPhone || data?.customer?.phone || '');
     const metaPlan = data?.metadata?.plan_id;
     const planId: 'monthly' | 'term' | 'annual' =
-      metaPlan === 'annual' || amountPesewas >= 18000
+      metaPlan === 'annual' || amountPesewas >= 12000
         ? 'annual'
         : metaPlan === 'term' || amountPesewas >= 6000
         ? 'term'
@@ -80,6 +80,7 @@ export async function POST(req: NextRequest) {
       studentName: String(customName || '').trim(),
       planId,
       amountPesewas,
+      paidAt: typeof data?.paid_at === 'string' ? data.paid_at : undefined,
       source: 'webhook',
     });
 

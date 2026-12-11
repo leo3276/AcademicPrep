@@ -9,11 +9,19 @@ import {
   PRICING_PLANS,
   resolvePlanByAmount,
   resolvePlanById,
+  resolveValidityDaysByAmount,
   validateMomoTransactionId,
   MomoClaim,
 } from './momoConfig';
 
-export { OFFICIAL_MOMO_DETAILS, PRICING_PLANS, resolvePlanByAmount, resolvePlanById, validateMomoTransactionId };
+export {
+  OFFICIAL_MOMO_DETAILS,
+  PRICING_PLANS,
+  resolvePlanByAmount,
+  resolvePlanById,
+  resolveValidityDaysByAmount,
+  validateMomoTransactionId,
+};
 export type { MomoClaim };
 
 const DATA_FILE = path.join(process.cwd(), 'data', 'momo_claims.json');
@@ -297,8 +305,65 @@ export async function rejectMomoClaim(
 }
 
 /**
+ * Deterministically compute a student's exact pass expiration timestamp strictly
+ * from their deduplicated APPROVED Paystack revenue payments:
+ *   30 GHS -> 30 days, 60 GHS -> 90 days, 120 GHS -> 180 days.
+ * Immune to webhook/polling race conditions and double-extension bugs.
+ */
+export async function syncStudentExpiryFromClaims(
+  studentPhone: string,
+  allClaims: MomoClaim[]
+): Promise<string | null> {
+  const cleanPhone = normalizePhone(studentPhone);
+  if (!cleanPhone) return null;
+
+  const seenRefs = new Set<string>();
+  const studentApproved = allClaims
+    .filter((c) => c.studentPhone === cleanPhone && c.status === 'APPROVED')
+    .filter((c) => {
+      const refKey = String(c.transactionId || c.id).toLowerCase();
+      if (seenRefs.has(refKey)) return false;
+      seenRefs.add(refKey);
+      return true;
+    })
+    .sort(
+      (a, b) =>
+        new Date(a.approvedAt || a.createdAt).getTime() -
+        new Date(b.approvedAt || b.createdAt).getTime()
+    );
+
+  if (studentApproved.length === 0) return null;
+
+  let expiryMs = 0;
+  for (const c of studentApproved) {
+    const paidMs = new Date(c.approvedAt || c.createdAt).getTime();
+    if (Number.isNaN(paidMs)) continue;
+    const days = resolveValidityDaysByAmount(c.amountGhs);
+    const baseMs = Math.max(expiryMs, paidMs);
+    expiryMs = baseMs + days * 24 * 60 * 60 * 1000;
+  }
+
+  if (expiryMs <= 0) return null;
+
+  const expiresIso = new Date(expiryMs).toISOString();
+  const isActive = expiryMs > Date.now();
+
+  await supabaseAdmin
+    .from('students')
+    .update({
+      has_full_access: isActive,
+      access_type: isActive ? 'Full Pass' : 'Expired',
+      access_expires_at: expiresIso,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('phone_number', cleanPhone);
+
+  return expiresIso;
+}
+
+/**
  * Record a Paystack-verified payment as an APPROVED pass claim and activate
- * the student's Full Pass in Supabase. Idempotent on `reference`.
+ * the student's Full Pass in Supabase anchored strictly to paidAt. Idempotent on `reference`.
  */
 export async function recordVerifiedPaystackPayment(params: {
   reference: string;
@@ -317,22 +382,18 @@ export async function recordVerifiedPaystackPayment(params: {
   );
 
   if (existing && existing.status === 'APPROVED') {
+    await syncStudentExpiryFromClaims(cleanPhone, claims);
     return { granted: true, alreadyProcessed: true, claim: existing };
   }
 
   const plan = params.planId ? resolvePlanById(params.planId) : resolvePlanByAmount(params.amountGhs);
-  const validityDays = params.validityDays || plan.validityDays;
   const amountGhs = params.amountGhs || plan.amountGhs;
+  const validityDays = resolveValidityDaysByAmount(amountGhs);
 
   const studentRow = await findStudentByPhone(cleanPhone);
   const resolvedName =
     params.studentName?.trim() ||
     (studentRow?.full_name ? String(studentRow.full_name) : 'Verified Student');
-
-  // Only grant access if caller (e.g. grantPaidAccess RPC) did not already extend the pass
-  if (!params.skipAccessGrant) {
-    await adminGrantAccess(cleanPhone, validityDays);
-  }
 
   const purchaseTime = params.paidAt && !Number.isNaN(new Date(params.paidAt).getTime())
     ? new Date(params.paidAt).toISOString()
@@ -357,12 +418,17 @@ export async function recordVerifiedPaystackPayment(params: {
     approvedAt: purchaseTime,
   };
 
-  // Remove any pending claim for the same student + plan so Admin stays clean
+  // Remove any pending claim for the same student or duplicate reference so Admin stays clean
   const filtered = claims.filter(
-    (c) => !(c.studentPhone === cleanPhone && c.status === 'PENDING')
+    (c) =>
+      !(c.studentPhone === cleanPhone && c.status === 'PENDING') &&
+      !(c.transactionId && c.transactionId.toLowerCase() === params.reference.toLowerCase())
   );
   filtered.unshift(approvedClaim);
   await saveStoredMomoClaims(filtered);
+
+  // Deterministically overwrite student expiry from exact Paystack payment timestamps
+  await syncStudentExpiryFromClaims(cleanPhone, filtered);
 
   return { granted: true, alreadyProcessed: false, claim: approvedClaim };
 }
