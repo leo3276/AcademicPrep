@@ -13,7 +13,8 @@ import {
   BookOpen, 
   FileText, 
   MessageSquare, 
-  Brain
+  Brain,
+  Award
 } from 'lucide-react';
 import PaystackPaymentModal from './PaystackPaymentModal';
 
@@ -180,6 +181,17 @@ export default function Navbar() {
                   </Link>
                 </>
               )}
+              <Link
+                href="/global-exams"
+                className={`text-xs font-semibold transition flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg ${
+                  pathname.startsWith('/global-exams')
+                    ? 'text-slate-900 bg-slate-100 font-bold'
+                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-50'
+                }`}
+              >
+                <Award className="w-3.5 h-3.5 text-blue-600" />
+                <span>Join Global Exams</span>
+              </Link>
 
               <div className="h-4 w-px bg-slate-200 shrink-0 mx-1" />
 
@@ -343,6 +355,14 @@ export default function Navbar() {
                 className="py-2 px-2.5 rounded-lg text-slate-800 hover:bg-slate-50 transition"
               >
                 Journal &amp; Guides
+              </Link>
+              <Link
+                href="/global-exams"
+                onClick={() => setMobileMenuOpen(false)}
+                className="py-2 px-2.5 rounded-lg text-slate-900 font-semibold hover:bg-slate-50 transition flex items-center gap-2"
+              >
+                <Award className="w-4 h-4 text-blue-600" />
+                <span>Join Global Exams</span>
               </Link>
             </div>
 

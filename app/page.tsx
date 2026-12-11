@@ -118,9 +118,31 @@ export default function HomePage() {
               Full JHS and SHS curriculum notes, instant WAEC-standard quizzes with step-by-step explanations, and 5 comprehensive elective programme strands.
             </p>
 
-            {/* Official WhatsApp Channel Link (Configured & Uploaded by Admin) */}
-            <div className="pt-3 max-w-lg mx-auto w-full px-2 sm:px-0">
+            {/* Official WhatsApp Channel Link & Compact Global Exams Bar */}
+            <div className="pt-3 max-w-lg mx-auto w-full px-2 sm:px-0 space-y-2.5">
               <WhatsAppChannelBanner variant="hero" />
+              <div className="bg-slate-900/60 backdrop-blur-md rounded-xl p-3 sm:p-3.5 border border-slate-600/60 text-left text-xs text-slate-300 flex items-center justify-between gap-2.5 shadow-md">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-white/10 border border-white/15 text-white flex items-center justify-center shrink-0">
+                    <Award className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="font-semibold text-white block text-xs sm:text-sm truncate">
+                      Global Exams (5,000 Seats/Subject)
+                    </span>
+                    <p className="text-[11px] text-slate-300 truncate">
+                      Win a Laptop, GH₵ 200 &amp; more • Starts 24 Feb 2027
+                    </p>
+                  </div>
+                </div>
+                <Link
+                  href="/global-exams"
+                  className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-900 font-semibold text-[11px] sm:text-xs transition flex items-center gap-1 shrink-0"
+                >
+                  <span>Join</span>
+                  <ArrowRight className="w-3 h-3" />
+                </Link>
+              </div>
             </div>
 
           </div>

@@ -3,6 +3,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { normalizePhone } from '@/lib/serverAuth';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
 import { markPaymentSuccess, markPaymentFailed } from '@/lib/paymentsStore';
+import {
+  getGlobalExamRegistrationByReference,
+  markGlobalExamPaymentFailed,
+  markGlobalExamPaymentSuccess,
+} from '@/lib/globalExamsStore';
 
 export const runtime = 'nodejs';
 
@@ -37,6 +42,34 @@ export async function POST(req: NextRequest) {
     const reference = typeof data?.reference === 'string' ? data.reference.trim() : '';
 
     if (!reference) {
+      return NextResponse.json({ received: true });
+    }
+
+    const isGlobalExam =
+      reference.startsWith('GEXAM-') || data?.metadata?.purchase_type === 'global_exam';
+
+    if (isGlobalExam) {
+      if (eventType === 'charge.failed') {
+        const reason = data?.gateway_response || 'Mobile Money payment failed or was declined.';
+        await markGlobalExamPaymentFailed(reference, reason);
+        return NextResponse.json({ received: true });
+      }
+      if (
+        eventType === 'charge.success' &&
+        data &&
+        data.status === 'success' &&
+        data.currency === 'GHS' &&
+        Number(data.amount || 0) >= 100
+      ) {
+        const existingReg = await getGlobalExamRegistrationByReference(reference);
+        if (existingReg && Number(data.amount) >= existingReg.amountPesewas) {
+          await markGlobalExamPaymentSuccess({
+            reference,
+            amountPesewas: Number(data.amount),
+            paidAt: typeof data?.paid_at === 'string' ? data.paid_at : undefined,
+          });
+        }
+      }
       return NextResponse.json({ received: true });
     }
 

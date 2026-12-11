@@ -116,6 +116,7 @@ import {
   DEFAULT_WHATSAPP_CHANNEL_CONFIG,
 } from '@/lib/whatsappChannelStore';
 import WhatsAppChannelBanner from '@/components/WhatsAppChannelBanner';
+import AdminGlobalExamsControl from '@/components/AdminGlobalExamsControl';
 
 
 export default function AdminDashboardPage() {
@@ -154,8 +155,8 @@ export default function AdminDashboardPage() {
   const [securityModalMsg, setSecurityModalMsg] = useState<string | null>(null);
   const [isSavingKeys, setIsSavingKeys] = useState(false);
   
-  // Navigation Tabs: traffic, paid_access, momo_claims, completions, trial_mocks, pins, blog, comments, whatsapp, weekly_exams
-  const [activeTab, setActiveTab] = useState<'traffic' | 'paid_access' | 'momo_claims' | 'completions' | 'trial_mocks' | 'university_slides' | 'pins' | 'blog' | 'comments' | 'whatsapp' | 'weekly_exams'>('traffic');
+  // Navigation Tabs: traffic, paid_access, momo_claims, completions, trial_mocks, pins, blog, comments, whatsapp, weekly_exams, global_exams
+  const [activeTab, setActiveTab] = useState<'traffic' | 'paid_access' | 'momo_claims' | 'completions' | 'trial_mocks' | 'university_slides' | 'pins' | 'blog' | 'comments' | 'whatsapp' | 'weekly_exams' | 'global_exams'>('traffic');
 
   // Stores
   const [trafficData, setTrafficData] = useState<WebTrafficData>(() => {
@@ -2061,6 +2062,18 @@ export default function AdminDashboardPage() {
               <span className="ml-1 text-[10px] bg-white text-neutral-800 border border-neutral-200/90 px-2 py-0.5 rounded-full font-mono text-[10px] shadow-2xs">
                 6:00 PM
               </span>
+            </button>
+
+            <button
+              onClick={() => setActiveTab('global_exams')}
+              className={`px-3.5 py-1.5 rounded-xl transition-all flex items-center gap-1.5 apple-btn-tactile ${
+                activeTab === 'global_exams'
+                  ? 'bg-white text-slate-900 shadow-[0_1px_3px_rgba(0,0,0,0.08)] font-bold'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-white/40'
+              }`}
+            >
+              <Award className="w-4 h-4 text-neutral-700" />
+              <span>Global Exams</span>
             </button>
 
             <button
@@ -4736,6 +4749,8 @@ export default function AdminDashboardPage() {
             </div>
           </div>
         )}
+
+        {activeTab === 'global_exams' && <AdminGlobalExamsControl />}
 
         {/* ============================================================ */}
         {/* TAB 10: WEEKLY EXAMS & CANDIDATE SCOREBOARD                  */}
