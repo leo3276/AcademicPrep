@@ -128,8 +128,8 @@ export async function POST(req: NextRequest) {
 
     const tier = resolveTierFromPaystack(paystackData);
 
-    // 1. Try RPC grant first
-    await grantPaidAccess({
+    // 1. Try RPC grant first (strictly once per reference)
+    const grantRes = await grantPaidAccess({
       reference: paystackData.reference || reference,
       phone,
       amountPesewas: Number(paystackData.amount),
@@ -138,7 +138,7 @@ export async function POST(req: NextRequest) {
       validityDays: tier.validityDays,
     }).catch(() => null);
 
-    // 2. Always guarantee pass activation + Admin revenue sync via momoClaimsStore
+    // 2. Sync Admin revenue ledger via momoClaimsStore without double-extending access
     const recorded = await recordVerifiedPaystackPayment({
       reference: paystackData.reference || reference,
       studentPhone: phone,
@@ -146,6 +146,8 @@ export async function POST(req: NextRequest) {
       amountGhs: tier.amountGhs,
       planId: tier.planId,
       validityDays: tier.validityDays,
+      paidAt: paystackData.paid_at,
+      skipAccessGrant: Boolean(grantRes?.granted || grantRes?.alreadyProcessed),
     });
 
     const student = await findStudentByPhone(phone);

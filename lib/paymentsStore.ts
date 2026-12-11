@@ -283,7 +283,7 @@ export async function markPaymentSuccess(params: {
   }
 
   if (resolvedPhone) {
-    await grantPaidAccess({
+    const grantRes = await grantPaidAccess({
       reference: params.reference,
       phone: resolvedPhone,
       amountPesewas: resolvedAmountPesewas,
@@ -299,6 +299,7 @@ export async function markPaymentSuccess(params: {
       amountGhs: plan.amountGhs,
       planId: plan.id,
       validityDays: plan.validityDays,
+      skipAccessGrant: Boolean(grantRes?.granted || grantRes?.alreadyProcessed),
     });
 
     if (claimRes.alreadyProcessed) {

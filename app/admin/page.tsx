@@ -2331,22 +2331,40 @@ export default function AdminDashboardPage() {
                           </td>
                           <td className="px-4 py-3 font-mono text-slate-600">
                             {st.accessExpiresAt ? (() => {
-                              const ms = new Date(st.accessExpiresAt).getTime() - Date.now();
-                              const days = Math.ceil(ms / (1000 * 60 * 60 * 24));
-                              if (days <= 0) {
+                              const expDate = new Date(st.accessExpiresAt);
+                              const ms = expDate.getTime() - Date.now();
+                              const exactExpiry = expDate.toLocaleString('en-GB', {
+                                day: '2-digit',
+                                month: 'short',
+                                year: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                                second: '2-digit',
+                                hour12: true,
+                              });
+                              if (ms <= 0) {
                                 return (
-                                  <span className="text-rose-500 font-sans text-xs">
-                                    Expired ({new Date(st.accessExpiresAt).toLocaleDateString()})
-                                  </span>
+                                  <div>
+                                    <span className="text-rose-600 font-sans font-semibold text-xs block">
+                                      Expired
+                                    </span>
+                                    <span className="text-[10px] text-rose-400 block">
+                                      {exactExpiry}
+                                    </span>
+                                  </div>
                                 );
                               }
+                              const totalHours = Math.floor(ms / (1000 * 60 * 60));
+                              const days = Math.floor(totalHours / 24);
+                              const hours = totalHours % 24;
+                              const tierTag = days >= 80 ? '(3 Mos)' : days >= 20 ? '(30 Days)' : '';
                               return (
                                 <div>
                                   <span className="font-semibold text-emerald-700 font-sans text-xs block">
-                                    {days} days left {days >= 80 ? '(Term/3 Mos)' : days >= 25 ? '(1 Month)' : ''}
+                                    {days > 0 ? `${days}d ${hours}h left` : `${hours}h left`} {tierTag}
                                   </span>
-                                  <span className="text-[10px] text-slate-400 block">
-                                    Until {new Date(st.accessExpiresAt).toLocaleDateString()}
+                                  <span className="text-[10px] text-slate-500 block">
+                                    {exactExpiry}
                                   </span>
                                 </div>
                               );
@@ -3393,22 +3411,50 @@ export default function AdminDashboardPage() {
                       <th className="px-4 py-2.5">Payment Method</th>
                       <th className="px-4 py-2.5">Description</th>
                       <th className="px-4 py-2.5">Amount</th>
-                      <th className="px-4 py-2.5 text-right">Timestamp</th>
+                      <th className="px-4 py-2.5 text-right">Purchased At</th>
+                      <th className="px-4 py-2.5 text-right">Expires At</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-mono">
-                    {approvedMomoClaims.map((claim) => (
-                      <tr key={`momo-${claim.id}`} className="hover:bg-slate-50/60 transition">
-                        <td className="px-4 py-2.5 font-medium text-slate-900">{claim.transactionId || claim.id}</td>
-                        <td className="px-4 py-2.5 text-slate-600">{claim.studentPhone}</td>
-                        <td className="px-4 py-2.5 font-sans text-slate-700">Paystack Mobile Money</td>
-                        <td className="px-4 py-2.5 font-sans text-slate-600">{claim.planLabel || 'Full Pass'}</td>
-                        <td className="px-4 py-2.5 text-emerald-700 font-semibold">GH₵ {Number(claim.amountGhs).toFixed(2)}</td>
-                        <td className="px-4 py-2.5 text-right text-slate-400">
-                          {new Date(claim.approvedAt || claim.createdAt).toLocaleDateString()}
-                        </td>
-                      </tr>
-                    ))}
+                    {approvedMomoClaims.map((claim) => {
+                      const boughtDate = new Date(claim.approvedAt || claim.createdAt);
+                      const amt = Number(claim.amountGhs || 0);
+                      const expiryDate = new Date(boughtDate.getTime());
+                      if (amt >= 180) {
+                        expiryDate.setDate(expiryDate.getDate() + 365);
+                      } else if (amt >= 60) {
+                        expiryDate.setMonth(expiryDate.getMonth() + 3);
+                      } else {
+                        expiryDate.setDate(expiryDate.getDate() + 30);
+                      }
+                      const fmtOpts: Intl.DateTimeFormatOptions = {
+                        day: '2-digit',
+                        month: 'short',
+                        year: 'numeric',
+                        hour: '2-digit',
+                        minute: '2-digit',
+                        second: '2-digit',
+                        hour12: true,
+                      };
+                      const isExpired = expiryDate.getTime() <= Date.now();
+                      return (
+                        <tr key={`momo-${claim.id}`} className="hover:bg-slate-50/60 transition">
+                          <td className="px-4 py-2.5 font-medium text-slate-900">{claim.transactionId || claim.id}</td>
+                          <td className="px-4 py-2.5 text-slate-600">{claim.studentPhone}</td>
+                          <td className="px-4 py-2.5 font-sans text-slate-700">Paystack Mobile Money</td>
+                          <td className="px-4 py-2.5 font-sans text-slate-600">
+                            {amt >= 180 ? 'Annual Pass (1 Year)' : amt >= 60 ? 'Term Pass (3 Months)' : 'Monthly Pass (30 Days)'}
+                          </td>
+                          <td className="px-4 py-2.5 text-emerald-700 font-semibold">GH₵ {amt.toFixed(2)}</td>
+                          <td className="px-4 py-2.5 text-right text-slate-500 text-[11px]">
+                            {boughtDate.toLocaleString('en-GB', fmtOpts)}
+                          </td>
+                          <td className={`px-4 py-2.5 text-right text-[11px] font-semibold ${isExpired ? 'text-rose-600' : 'text-emerald-700'}`}>
+                            {expiryDate.toLocaleString('en-GB', fmtOpts)}
+                          </td>
+                        </tr>
+                      );
+                    })}
                     {transactions.map((tx) => (
                       <tr key={tx.id} className="hover:bg-slate-50/60 transition">
                         <td className="px-4 py-2.5 font-medium text-slate-900">{tx.reference}</td>
@@ -3416,9 +3462,18 @@ export default function AdminDashboardPage() {
                         <td className="px-4 py-2.5 font-sans text-slate-700">{tx.paymentMethod}</td>
                         <td className="px-4 py-2.5 font-sans text-slate-600">{tx.description}</td>
                         <td className="px-4 py-2.5 text-slate-900 font-semibold">GH₵ {tx.amountGhs.toFixed(2)}</td>
-                        <td className="px-4 py-2.5 text-right text-slate-400">
-                          {new Date(tx.createdAt).toLocaleDateString()}
+                        <td className="px-4 py-2.5 text-right text-slate-500 text-[11px]">
+                          {new Date(tx.createdAt).toLocaleString('en-GB', {
+                            day: '2-digit',
+                            month: 'short',
+                            year: 'numeric',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                            hour12: true,
+                          })}
                         </td>
+                        <td className="px-4 py-2.5 text-right text-slate-400 text-[11px]">—</td>
                       </tr>
                     ))}
                   </tbody>

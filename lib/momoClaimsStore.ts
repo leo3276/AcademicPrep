@@ -307,6 +307,8 @@ export async function recordVerifiedPaystackPayment(params: {
   amountGhs: number;
   planId?: 'monthly' | 'term' | 'annual';
   validityDays?: number;
+  paidAt?: string;
+  skipAccessGrant?: boolean;
 }): Promise<{ granted: boolean; alreadyProcessed: boolean; claim?: MomoClaim }> {
   const cleanPhone = normalizePhone(params.studentPhone);
   const claims = await getStoredMomoClaims();
@@ -327,9 +329,14 @@ export async function recordVerifiedPaystackPayment(params: {
     params.studentName?.trim() ||
     (studentRow?.full_name ? String(studentRow.full_name) : 'Verified Student');
 
-  // Ensure student pass is unlocked in Supabase
-  await adminGrantAccess(cleanPhone, validityDays);
+  // Only grant access if caller (e.g. grantPaidAccess RPC) did not already extend the pass
+  if (!params.skipAccessGrant) {
+    await adminGrantAccess(cleanPhone, validityDays);
+  }
 
+  const purchaseTime = params.paidAt && !Number.isNaN(new Date(params.paidAt).getTime())
+    ? new Date(params.paidAt).toISOString()
+    : new Date().toISOString();
   const now = new Date().toISOString();
   const approvedClaim: MomoClaim = {
     id: `PAYSTACK-${Date.now()}-${Math.random().toString(36).substring(2, 6).toUpperCase()}`,
@@ -345,9 +352,9 @@ export async function recordVerifiedPaystackPayment(params: {
     recipientName: 'Paystack Ghana',
     status: 'APPROVED',
     instantGranted: true,
-    createdAt: now,
+    createdAt: purchaseTime,
     updatedAt: now,
-    approvedAt: now,
+    approvedAt: purchaseTime,
   };
 
   // Remove any pending claim for the same student + plan so Admin stays clean
