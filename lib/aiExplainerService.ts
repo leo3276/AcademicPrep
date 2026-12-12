@@ -72,11 +72,9 @@ async function callGroqModel(
   }
 }
 
-/**
- * Calls Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b), Gemini 2.0 Flash,
- * or Pollinations OpenAI fallback and returns the text response.
- */
-async function callLLMText(
+export type LLMProviderUsed = 'groq' | 'gemini' | 'pollinations' | 'grounded';
+
+async function callLLMTextWithProvider(
   systemPrompt: string,
   userPrompt: string,
   options: {
@@ -85,7 +83,7 @@ async function callLLMText(
     timeoutMs?: number;
     maxOutputTokens?: number;
   } = {}
-): Promise<string | null> {
+): Promise<{ text: string | null; provider: LLMProviderUsed }> {
   const { apiKey, jsonMode = false, timeoutMs = 18000, maxOutputTokens = 4096 } = options;
 
   // 1. Try Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b fallback)
@@ -95,13 +93,13 @@ async function callLLMText(
       timeoutMs,
       maxOutputTokens,
     });
-    if (primary.content) return primary.content;
+    if (primary.content) return { text: primary.content, provider: 'groq' };
 
     const secondary = await callGroqModel(groqKey, 'qwen/qwen3.8-27b', systemPrompt, userPrompt, {
       timeoutMs,
       maxOutputTokens,
     });
-    if (secondary.content) return secondary.content;
+    if (secondary.content) return { text: secondary.content, provider: 'groq' };
   }
 
   // 2. Try Gemini 2.0 Flash if configured
@@ -137,7 +135,7 @@ async function callLLMText(
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text;
         if (text && text.trim().length > 0) {
-          return text.trim();
+          return { text: text.trim(), provider: 'gemini' };
         }
       }
     } catch (err) {
@@ -169,7 +167,7 @@ async function callLLMText(
       const data = await res.json();
       const content = data?.choices?.[0]?.message?.content;
       if (content && typeof content === 'string' && content.trim().length > 0) {
-        return content.trim();
+        return { text: content.trim(), provider: 'pollinations' };
       }
     } else {
       const errBody = await res.text().catch(() => '');
@@ -179,7 +177,25 @@ async function callLLMText(
     console.warn('Zero-key LLM call notice:', err);
   }
 
-  return null;
+  return { text: null, provider: 'grounded' };
+}
+
+/**
+ * Calls Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b), Gemini 2.0 Flash,
+ * or Pollinations OpenAI fallback and returns the text response.
+ */
+async function callLLMText(
+  systemPrompt: string,
+  userPrompt: string,
+  options: {
+    apiKey?: string;
+    jsonMode?: boolean;
+    timeoutMs?: number;
+    maxOutputTokens?: number;
+  } = {}
+): Promise<string | null> {
+  const res = await callLLMTextWithProvider(systemPrompt, userPrompt, options);
+  return res.text;
 }
 
 /**
@@ -812,12 +828,16 @@ export async function generateObjectiveQuestionsWithAI(params: {
   pages: Array<{ pageNumber: number; text: string }>;
   questionCount?: number;
   apiKey?: string;
-}): Promise<{ questions: UniversityObjectiveQuestion[]; source: 'ai' | 'grounded' }> {
+}): Promise<{
+  questions: UniversityObjectiveQuestion[];
+  source: 'ai' | 'grounded';
+  provider: LLMProviderUsed;
+}> {
   const count = Math.min(40, Math.max(5, Math.round(Number(params.questionCount) || 20)));
   const substantive = getSubstantivePages(params.pages);
 
   if (substantive.length === 0) {
-    return { questions: [], source: 'grounded' };
+    return { questions: [], source: 'grounded', provider: 'grounded' };
   }
 
   const hasGeminiKey = Boolean((params.apiKey || process.env.GEMINI_API_KEY || '').trim().length > 10);
@@ -860,9 +880,10 @@ export async function generateObjectiveQuestionsWithAI(params: {
 
   const collected: UniversityObjectiveQuestion[] = [];
   const seenStems = new Set<string>();
+  let usedProvider: LLMProviderUsed = 'grounded';
 
-  // Sequential batching on Groq keeps requests safely under the free 12k TPM burst ceiling
-  const concurrency = hasGroqKey && !hasGeminiKey ? 1 : 2;
+  // Run sequentially unless Gemini is explicitly available so Groq TPM and Pollinations rate limits don't burst-429
+  const concurrency = hasGeminiKey ? 2 : 1;
   for (let start = 0; start < batches.length; start += concurrency) {
     const group = batches.slice(start, start + concurrency);
     const batchResults = await Promise.all(
@@ -898,20 +919,26 @@ Return strictly valid JSON:
   ]
 }`;
 
-        const raw = await callLLMText(systemPrompt, userPrompt, {
+        const res = await callLLMTextWithProvider(systemPrompt, userPrompt, {
           apiKey: params.apiKey,
           jsonMode: true,
           timeoutMs: 24000,
           maxOutputTokens: hasGeminiKey ? 8192 : hasGroqKey ? 4096 : 3000,
         });
 
-        const parsed = safeParseJSON<{ questions?: any[] }>(raw);
-        return parseObjectiveBatch(parsed, `obj-ai-b${batchIdx}`, batchCount + 2);
+        const parsed = safeParseJSON<{ questions?: any[] }>(res.text);
+        return {
+          provider: res.provider,
+          items: parseObjectiveBatch(parsed, `obj-ai-b${batchIdx}`, batchCount + 2),
+        };
       })
     );
 
-    for (const items of batchResults) {
-      for (const item of items) {
+    for (const batch of batchResults) {
+      if (batch.items.length > 0 && batch.provider !== 'grounded') {
+        usedProvider = batch.provider;
+      }
+      for (const item of batch.items) {
         const key = item.question.toLowerCase().replace(/[^a-z0-9]/g, '');
         if (!seenStems.has(key)) {
           seenStems.add(key);
@@ -922,11 +949,12 @@ Return strictly valid JSON:
   }
 
   if (collected.length >= 3) {
-    return { questions: collected.slice(0, count), source: 'ai' };
+    return { questions: collected.slice(0, count), source: 'ai', provider: usedProvider };
   }
 
   return {
     questions: buildGroundedObjectiveFallback(substantive, count),
     source: 'grounded',
+    provider: 'grounded',
   };
 }

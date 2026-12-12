@@ -37,6 +37,8 @@ export async function GET(req: NextRequest) {
     hasSupabaseUrl: Boolean(process.env.SUPABASE_URL),
     hasServiceRoleKey: Boolean(process.env.SUPABASE_SERVICE_ROLE_KEY),
     hasAnonKey: Boolean(process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY),
+    hasGroqKey: Boolean((process.env.GROQ_API_KEY || '').trim()),
+    hasGeminiKey: Boolean((process.env.GEMINI_API_KEY || '').trim()),
     testDbResult,
   });
 }

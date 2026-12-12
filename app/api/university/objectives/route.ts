@@ -3,6 +3,7 @@ import { generateObjectiveQuestionsWithAI } from '@/lib/aiExplainerService';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+export const maxDuration = 60;
 
 interface ObjectivesRequestBody {
   title?: string;
@@ -70,6 +71,7 @@ export async function POST(req: NextRequest) {
       title,
       questions: result.questions,
       source: result.source,
+      provider: result.provider,
     });
   } catch (err: any) {
     console.error('[POST /api/university/objectives] error:', err?.message || err);
