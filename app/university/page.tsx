@@ -91,6 +91,7 @@ import {
 } from '@/lib/universitySlideTypes';
 import LeoFlashcardStudio from '@/components/LeoFlashcardStudio';
 import { syncPackageToLeoDeck } from '@/lib/leoFlashcardStore';
+import UniversityObjectivesExam from '@/components/UniversityObjectivesExam';
 
 // ─────────────────────────────────────────────────────────────
 // Lightweight IndexedDB Storage for PDF Binaries
@@ -429,11 +430,11 @@ export default function UniversityPortalPage() {
     }
   };
 
-  // Step 4: Course Quiz Engine & Active Recall Testing
-  const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
-  const [quizSubmitted, setQuizSubmitted] = useState<boolean>(false);
-  const [quizFilter, setQuizFilter] = useState<'all' | 'incorrect'>('all');
-  const [currentQuizIndex, setCurrentQuizIndex] = useState<number>(0);
+  // Standalone Objectives Mode (directly from Upload screen)
+  const [standaloneObjectives, setStandaloneObjectives] = useState<{
+    title: string;
+    pages: Array<{ pageNumber: number; text: string }>;
+  } | null>(null);
 
   // Step 5: Course Request System & Academic Disclaimer
   const [showCourseRequestModal, setShowCourseRequestModal] = useState<boolean>(false);
@@ -488,79 +489,6 @@ export default function UniversityPortalPage() {
     }
   };
 
-  // Build Practice Quiz Questions dynamically from slide deck
-  const quizQuestions = useMemo(() => {
-    if (!activePackage || !Array.isArray(activePackage.slides)) return [];
-    const eligible = activePackage.slides.filter(s => s.activeRecallPrompt?.question && s.activeRecallPrompt?.answer);
-    if (eligible.length === 0) return [];
-
-    const allAnswers = eligible.map(s => s.activeRecallPrompt.answer);
-    const allDefs = eligible.flatMap(s => s.keyDefinitions || []).map(d => `${d.term}: ${d.definition}`);
-
-    return eligible.slice(0, 15).map((slide, sIdx) => {
-      const questionText = slide.activeRecallPrompt.question;
-      const correctAnswer = slide.activeRecallPrompt.answer;
-      const otherAnswers = allAnswers.filter(a => a !== correctAnswer);
-      let distractors = otherAnswers.slice(0, 3);
-
-      if (distractors.length < 3) {
-        const extra = allDefs.filter(d => d !== correctAnswer).slice(0, 3 - distractors.length);
-        distractors = [...distractors, ...extra];
-      }
-      if (distractors.length < 3) {
-        if (slide.examTrap) {
-          distractors.push(`Exam trap: ${slide.examTrap.replace(/^Remember that /i, '')}`);
-        }
-        distractors.push('This principle applies only under baseline calibration.');
-        distractors.push('None of the stated conditions are satisfied in this case.');
-      }
-      distractors = distractors.slice(0, 3);
-      const correctOptionIndex = sIdx % 4;
-      const options = [...distractors];
-      options.splice(correctOptionIndex, 0, correctAnswer);
-
-      return {
-        id: `q_${slide.pageNumber}_${sIdx}`,
-        slidePage: slide.pageNumber,
-        slideTitle: slide.title,
-        question: questionText,
-        options,
-        correctOptionIndex,
-        explanation: slide.coreRule || slide.activeRecallPrompt.stepByStepSolution || slide.activeRecallPrompt.answer,
-        category: slide.categoryTag || 'Core Concept',
-      };
-    });
-  }, [activePackage]);
-
-  // Visible Quiz Questions (supports 'Mistakes Only' review filter)
-  const visibleQuizQuestions = useMemo(() => {
-    const list = quizQuestions.map((q, originalIndex) => ({ ...q, originalIndex }));
-    if (!quizSubmitted || quizFilter === 'all') return list;
-    return list.filter(q => quizAnswers[q.originalIndex] !== q.correctOptionIndex);
-  }, [quizQuestions, quizSubmitted, quizFilter, quizAnswers]);
-
-  const safeQuizIndex = useMemo(() => {
-    if (visibleQuizQuestions.length === 0) return 0;
-    return Math.min(Math.max(0, currentQuizIndex), visibleQuizQuestions.length - 1);
-  }, [currentQuizIndex, visibleQuizQuestions.length]);
-
-  const quizScore = useMemo(() => {
-    const total = quizQuestions.length;
-    if (total === 0) return { correct: 0, total: 0, pct: 0 };
-    const correct = quizQuestions.reduce((acc, q, idx) => {
-      return acc + (quizAnswers[idx] === q.correctOptionIndex ? 1 : 0);
-    }, 0);
-    const pct = Math.round((correct / total) * 100);
-    return { correct, total, pct };
-  }, [quizQuestions, quizAnswers]);
-
-  // Reset quiz answers when a new deck loads
-  useEffect(() => {
-    setQuizAnswers({});
-    setQuizSubmitted(false);
-    setQuizFilter('all');
-    setCurrentQuizIndex(0);
-  }, [activePackage?.id]);
   // Content Issue & Error Reporting (Step 3)
   const [showReportModal, setShowReportModal] = useState(false);
   const [reportTarget, setReportTarget] = useState<{
@@ -993,22 +921,100 @@ export default function UniversityPortalPage() {
   }, [adminSlides, selectedUniFilter, selectedLevelFilter, selectedSemesterFilter, slideCatalogSearch]);
 
   const handleFileDrop = async (file: File) => {
-    if (!file || !file.name.toLowerCase().endsWith('.pdf')) {
-      alert('Please select a valid PDF lecture slides file.');
+    const lowerName = file?.name?.toLowerCase() || '';
+    const isPdf = lowerName.endsWith('.pdf');
+    const isTxt = lowerName.endsWith('.txt');
+    if (!file || (!isPdf && !isTxt)) {
+      alert('Please select a valid PDF or .txt reading material file.');
       return;
     }
     setSelectedFile(file);
-    try {
-      const buffer = await file.arrayBuffer();
-      setPdfBuffer(buffer);
-      const pdfjs = await getPdfJsLib();
-      if (pdfjs) {
-        const loadingTask = pdfjs.getDocument({ data: buffer.slice(0) });
-        const doc = await loadingTask.promise;
-        setPdfDoc(doc);
+    setPdfBuffer(null);
+    setPdfDoc(null);
+    if (isPdf) {
+      try {
+        const buffer = await file.arrayBuffer();
+        setPdfBuffer(buffer);
+        const pdfjs = await getPdfJsLib();
+        if (pdfjs) {
+          const loadingTask = pdfjs.getDocument({ data: buffer.slice(0) });
+          const doc = await loadingTask.promise;
+          setPdfDoc(doc);
+        }
+      } catch (err) {
+        console.warn('PDF pre-read notice:', err);
       }
-    } catch (err) {
-      console.warn('PDF pre-read notice:', err);
+    }
+  };
+
+  const extractPagesFromSelectedFile = async (
+    file: File
+  ): Promise<{ pages: Array<{ pageNumber: number; text: string }>; buffer: ArrayBuffer | null }> => {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.txt')) {
+      const rawText = await file.text();
+      const pages: Array<{ pageNumber: number; text: string }> = [];
+      const chunkSize = 1500;
+      for (let i = 0; i < rawText.length; i += chunkSize) {
+        pages.push({
+          pageNumber: Math.floor(i / chunkSize) + 1,
+          text: rawText.slice(i, i + chunkSize).trim(),
+        });
+      }
+      return { pages, buffer: null };
+    }
+
+    let currentBuffer = pdfBuffer;
+    if (!currentBuffer) {
+      currentBuffer = await file.arrayBuffer();
+      setPdfBuffer(currentBuffer);
+    }
+
+    const clientExtractedPages: Array<{ pageNumber: number; text: string }> = [];
+    const pdfjs = await getPdfJsLib();
+    if (pdfjs && currentBuffer) {
+      const loadingTask = pdfjs.getDocument({ data: currentBuffer.slice(0) });
+      const doc = await loadingTask.promise;
+      setPdfDoc(doc);
+
+      setLoadingStatus(`Extracting structured text from ${doc.numPages} slide pages...`);
+      for (let i = 1; i <= doc.numPages; i++) {
+        try {
+          const page = await doc.getPage(i);
+          const content = await page.getTextContent();
+          const structured = extractStructuredSlideFromItems(content.items);
+          clientExtractedPages.push({ pageNumber: i, text: structured.fullText || '' });
+        } catch {
+          clientExtractedPages.push({ pageNumber: i, text: '' });
+        }
+      }
+    }
+
+    return { pages: clientExtractedPages, buffer: currentBuffer };
+  };
+
+  const handleStartUploadObjectives = async () => {
+    if (!selectedFile) return;
+
+    setLoading(true);
+    setLoadingStatus('Extracting reading material for Objectives...');
+    try {
+      const { pages } = await extractPagesFromSelectedFile(selectedFile);
+      const totalChars = pages.reduce((sum, p) => sum + p.text.replace(/\s+/g, '').length, 0);
+      if (pages.length === 0 || totalChars < 40) {
+        alert(
+          'Could not extract enough readable text from this file. Please upload a text-based PDF or .txt file.'
+        );
+        return;
+      }
+
+      const cleanTitle = selectedFile.name.replace(/\.[^/.]+$/, '').trim() || 'Reading Material';
+      setStandaloneObjectives({ title: cleanTitle, pages });
+    } catch (err: any) {
+      alert('Could not read file for Objectives: ' + (err?.message || 'Unknown error'));
+    } finally {
+      setLoading(false);
+      setLoadingStatus('');
     }
   };
 
@@ -1019,32 +1025,8 @@ export default function UniversityPortalPage() {
     setLoadingStatus('Loading slide pages...');
 
     try {
-      // 1. Ensure buffer and pdfDoc are ready
-      let currentBuffer = pdfBuffer;
-      if (!currentBuffer) {
-        currentBuffer = await selectedFile.arrayBuffer();
-        setPdfBuffer(currentBuffer);
-      }
-
-      let clientExtractedPages: Array<{ pageNumber: number; text: string }> = [];
-      const pdfjs = await getPdfJsLib();
-      if (pdfjs && currentBuffer) {
-        const loadingTask = pdfjs.getDocument({ data: currentBuffer.slice(0) });
-        const doc = await loadingTask.promise;
-        setPdfDoc(doc);
-
-        setLoadingStatus(`Extracting structured text from ${doc.numPages} slide pages...`);
-        for (let i = 1; i <= doc.numPages; i++) {
-          try {
-            const page = await doc.getPage(i);
-            const content = await page.getTextContent();
-            const structured = extractStructuredSlideFromItems(content.items);
-            clientExtractedPages.push({ pageNumber: i, text: structured.fullText || '' });
-          } catch {
-            clientExtractedPages.push({ pageNumber: i, text: '' });
-          }
-        }
-      }
+      const { pages: clientExtractedPages, buffer: currentBuffer } =
+        await extractPagesFromSelectedFile(selectedFile);
 
       setLoadingStatus('Analyzing all slides & generating detailed study breakdowns...');
 
@@ -1053,7 +1035,7 @@ export default function UniversityPortalPage() {
       const hasClientText = clientExtractedPages && clientExtractedPages.length > 0;
       let base64Data: string | undefined = undefined;
 
-      if (!hasClientText && selectedFile.size < 4 * 1024 * 1024) {
+      if (!hasClientText && selectedFile.name.toLowerCase().endsWith('.pdf') && selectedFile.size < 4 * 1024 * 1024) {
         base64Data = await new Promise<string>((resolve) => {
           const reader = new FileReader();
           reader.onload = () => resolve(reader.result as string);
@@ -1236,17 +1218,8 @@ export default function UniversityPortalPage() {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!activePackage) return;
-      if (activeTab !== 'slides' && activeTab !== 'quiz') return;
+      if (activeTab !== 'slides') return;
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-
-      if (activeTab === 'quiz') {
-        if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
-          setCurrentQuizIndex(prev => Math.min(visibleQuizQuestions.length - 1, prev + 1));
-        } else if (e.key === 'ArrowLeft' || e.key === 'a' || e.key === 'A') {
-          setCurrentQuizIndex(prev => Math.max(0, prev - 1));
-        }
-        return;
-      }
 
       if (e.key === 'ArrowRight' || e.key === 'd' || e.key === 'D') {
         setSelectedSlideIndex(prev => Math.min(filteredSlides.length - 1, prev + 1));
@@ -1259,7 +1232,7 @@ export default function UniversityPortalPage() {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [activeTab, activePackage, filteredSlides.length, isFullscreenSlide, visibleQuizQuestions.length]);
+  }, [activeTab, activePackage, filteredSlides.length, isFullscreenSlide]);
 
   // Ask AI Tutor Handler
   const handleAskTutor = async (questionText: string) => {
@@ -1962,7 +1935,7 @@ export default function UniversityPortalPage() {
       {/* ─────────────────────────────────────────────────────────────
           2. EMPTY STATE: CLEAN MINIMAL UPLOAD WORKSPACE
       ───────────────────────────────────────────────────────────── */}
-      {!activePackage && (
+      {!activePackage && !standaloneObjectives && (
         <main className="max-w-6xl mx-auto px-4 sm:px-6 pt-10 sm:pt-14 space-y-8">
           {/* Urgent Milestone Notification Banner */}
           {urgentDeadlines.length > 0 && !dismissedUrgentBanner && (
@@ -3059,9 +3032,9 @@ export default function UniversityPortalPage() {
           {portalMode === 'custom_upload' && (
             <div className="max-w-3xl mx-auto space-y-6">
               <div className="space-y-1 text-center">
-                <h2 className="text-lg font-bold text-neutral-900">Upload Your Private Lecture Slides</h2>
+                <h2 className="text-lg font-bold text-neutral-900">Upload Reading Material or Lecture Slides</h2>
                 <p className="text-xs text-neutral-500">
-                  Drop any personal lecture PDF to generate plain-English explanations, high-yield cram notes, and a custom study schedule.
+                  Drop a PDF or .txt lecture file to study slide explanations or take an Objectives assessment.
                 </p>
               </div>
 
@@ -3069,7 +3042,7 @@ export default function UniversityPortalPage() {
               <input 
                 ref={fileInputRef}
                 type="file" 
-                accept="application/pdf"
+                accept="application/pdf,.txt,text/plain"
                 className="hidden" 
                 onChange={(e) => {
                   const file = e.target.files?.[0];
@@ -3161,19 +3134,39 @@ export default function UniversityPortalPage() {
                 </div>
               </div>
 
-              {/* Action Button */}
-              <div className="text-center pt-2">
+              {/* Action Buttons */}
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
                 <button
                   disabled={!selectedFile || loading}
                   onClick={handleProcessUpload}
-                  className="w-full sm:w-auto px-8 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-30 disabled:pointer-events-none text-white text-xs font-semibold transition tracking-tight shadow-sm"
+                  className="w-full sm:w-auto px-8 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-30 disabled:pointer-events-none text-white text-xs font-semibold transition tracking-tight shadow-sm cursor-pointer"
                 >
-                  {loading ? 'Analyzing Slides...' : 'Analyze Lecture Slides'}
+                  {loading ? 'Processing...' : 'Analyze Lecture Slides'}
+                </button>
+                <button
+                  type="button"
+                  disabled={!selectedFile || loading}
+                  onClick={handleStartUploadObjectives}
+                  className="w-full sm:w-auto px-8 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-30 disabled:pointer-events-none text-white text-xs font-semibold transition tracking-tight cursor-pointer"
+                >
+                  Objectives
                 </button>
               </div>
             </div>
           )}
         </main>
+      )}
+
+      {!activePackage && standaloneObjectives && (
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 pt-6 pb-16">
+          <UniversityObjectivesExam
+            title={standaloneObjectives.title}
+            pages={standaloneObjectives.pages}
+            customApiKey={customApiKey}
+            autoStart
+            onBack={() => setStandaloneObjectives(null)}
+          />
+        </div>
       )}
 
       {/* ─────────────────────────────────────────────────────────────
@@ -3307,7 +3300,7 @@ export default function UniversityPortalPage() {
               }`}
             >
               <HelpCircle className="w-3.5 h-3.5" />
-              <span>Practice Quiz ({quizQuestions.length})</span>
+              <span>Objectives</span>
             </button>
             <button
               onClick={() => setActiveTab('digest')}
@@ -4496,336 +4489,30 @@ export default function UniversityPortalPage() {
           )}
 
           {/* ─────────────────────────────────────────────────────────────
-              TAB 5: PRACTICE QUIZ (CARD-BY-CARD MCQ EXAM DRILL)
+              TAB 5: OBJECTIVES ASSESSMENT (UG LEGON SAKAI STYLE)
           ───────────────────────────────────────────────────────────── */}
           {activeTab === 'quiz' && (
-            <div className="max-w-xl sm:max-w-2xl mx-auto space-y-5 pt-4">
-              {/* Score Summary Banner after Submission */}
-              {quizSubmitted && (
-                <div className="bg-neutral-50 border border-neutral-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-                  <div className="flex items-center gap-3.5">
-                    <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center shrink-0 font-mono text-sm font-bold shadow-xs">
-                      {quizScore.pct}%
-                    </div>
-                    <div className="space-y-0.5">
-                      <p className="text-sm font-bold text-neutral-900">
-                        Score: {quizScore.correct} of {quizScore.total} correct ({quizScore.pct}%)
-                      </p>
-                      <p className="text-xs text-neutral-600">
-                        {quizScore.pct >= 80
-                          ? 'Excellent work! High exam recall across these slides.'
-                          : 'Review the key takeaways below and jump back to review missed slides.'}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    <div className="flex items-center gap-1 bg-white p-1 rounded-lg border border-neutral-200 text-xs shadow-2xs">
-                      <button
-                        onClick={() => {
-                          setQuizFilter('all');
-                          setCurrentQuizIndex(0);
-                        }}
-                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                          quizFilter === 'all'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-neutral-600 hover:text-blue-600'
-                        }`}
-                      >
-                        All ({quizQuestions.length})
-                      </button>
-                      <button
-                        onClick={() => {
-                          setQuizFilter('incorrect');
-                          setCurrentQuizIndex(0);
-                        }}
-                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                          quizFilter === 'incorrect'
-                            ? 'bg-blue-600 text-white'
-                            : 'text-neutral-600 hover:text-blue-600'
-                        }`}
-                      >
-                        Mistakes ({quizScore.total - quizScore.correct})
-                      </button>
-                    </div>
-
-                    <button
-                      onClick={() => {
-                        setQuizAnswers({});
-                        setQuizSubmitted(false);
-                        setQuizFilter('all');
-                        setCurrentQuizIndex(0);
-                      }}
-                      className="px-3 py-1.5 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 text-neutral-800 text-xs font-semibold transition flex items-center gap-1.5 shadow-2xs cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Retake</span>
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {/* Empty state if no questions available */}
-              {visibleQuizQuestions.length === 0 ? (
-                <div className="border border-neutral-200 rounded-2xl p-10 text-center bg-white space-y-3 shadow-xs">
-                  <div className="w-10 h-10 rounded-xl bg-neutral-100 text-neutral-700 flex items-center justify-center mx-auto">
-                    <CheckCircle2 className="w-5 h-5" />
-                  </div>
-                  <h4 className="text-sm font-semibold text-neutral-900">
-                    {quizSubmitted && quizFilter === 'incorrect'
-                      ? 'No Mistakes to Review! 100% Correct'
-                      : 'No Practice Questions Available'}
-                  </h4>
-                  <p className="text-xs text-neutral-500 max-w-sm mx-auto">
-                    {quizSubmitted && quizFilter === 'incorrect'
-                      ? 'You scored 100% on this deck. Switch filter back to "All" to review all questions.'
-                      : 'Select or upload a course slide deck to generate practice quiz questions.'}
-                  </p>
-                  {quizSubmitted && quizFilter === 'incorrect' && (
-                    <button
-                      onClick={() => {
-                        setQuizFilter('all');
-                        setCurrentQuizIndex(0);
-                      }}
-                      className="px-4 py-2 rounded-lg bg-blue-600 text-white text-xs font-medium hover:bg-blue-700 transition cursor-pointer"
-                    >
-                      Show All Questions
-                    </button>
-                  )}
-                </div>
-              ) : (() => {
-                const currentQ = visibleQuizQuestions[safeQuizIndex];
-                if (!currentQ) return null;
-                const userChoice = quizAnswers[currentQ.originalIndex];
-                const isAnswered = userChoice !== undefined;
-                const isCorrect = userChoice === currentQ.correctOptionIndex;
-                const answeredCount = Object.keys(quizAnswers).length;
-                const totalCount = quizQuestions.length;
-
-                return (
-                  <div className="border border-neutral-200 rounded-2xl p-6 sm:p-7 space-y-6 bg-white shadow-xs">
-                    {/* Card Top Metadata & Quick Nav */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 pb-4 text-xs font-mono">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-neutral-900 text-xs">
-                          QUESTION {safeQuizIndex + 1} OF {visibleQuizQuestions.length}
-                        </span>
-                        <span className="text-neutral-300">•</span>
-                        <span className="text-neutral-500">
-                          SLIDE {String(currentQ.slidePage).padStart(2, '0')}
-                        </span>
-                        {isAnswered && (
-                          <>
-                            <span className="text-neutral-300">•</span>
-                            {quizSubmitted ? (
-                              isCorrect ? (
-                                <span className="text-[10px] px-2 py-0.5 rounded bg-blue-600 text-white font-semibold uppercase tracking-wider">
-                                  Correct
-                                </span>
-                              ) : (
-                                <span className="text-[10px] px-2 py-0.5 rounded bg-neutral-200 text-neutral-700 font-semibold uppercase tracking-wider">
-                                  Incorrect
-                                </span>
-                              )
-                            ) : (
-                              <span className="text-[10px] px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-semibold uppercase tracking-wider">
-                                Answered
-                              </span>
-                            )}
-                          </>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-2 font-sans">
-                        <button
-                          onClick={() => {
-                            const sIdx = activePackage.slides.findIndex(s => s.pageNumber === currentQ.slidePage);
-                            if (sIdx !== -1) {
-                              setSelectedSlideIndex(sIdx);
-                              setActiveTab('slides');
-                            }
-                          }}
-                          className="text-neutral-500 hover:text-blue-600 font-medium hover:underline text-xs flex items-center gap-1 transition cursor-pointer"
-                        >
-                          <span>View Slide {currentQ.slidePage}</span>
-                          <ChevronRight className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {/* Horizontal Question Jump Pills */}
-                    <div 
-                      className="flex items-center gap-1.5 overflow-x-auto py-1.5 no-scrollbar scroll-smooth"
-                      style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}
-                    >
-                      {visibleQuizQuestions.map((q, idx) => {
-                        const isCurrent = idx === safeQuizIndex;
-                        const choice = quizAnswers[q.originalIndex];
-                        const answered = choice !== undefined;
-                        const correct = choice === q.correctOptionIndex;
-
-                        let pillStyle = 'bg-white text-neutral-500 border-neutral-200 hover:bg-neutral-50';
-
-                        if (isCurrent) {
-                          pillStyle = 'bg-blue-600 text-white border-blue-600 shadow-xs font-semibold';
-                        } else if (quizSubmitted) {
-                          if (correct) {
-                            pillStyle = 'bg-blue-600 text-white border-blue-600 font-medium';
-                          } else {
-                            pillStyle = 'bg-neutral-100 text-neutral-400 line-through border-neutral-300';
-                          }
-                        } else if (answered) {
-                          pillStyle = 'bg-neutral-100 text-neutral-900 border-neutral-300 font-medium';
-                        }
-
-                        return (
-                          <button
-                            key={q.id}
-                            onClick={() => setCurrentQuizIndex(idx)}
-                            className={`shrink-0 w-8 h-8 rounded-lg font-mono text-[11px] font-medium transition flex items-center justify-center border cursor-pointer ${pillStyle}`}
-                            title={`Question ${idx + 1}`}
-                          >
-                            {idx + 1}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Question Title & Prompt */}
-                    <div className="space-y-2 py-1">
-                      <p className="text-xs font-mono uppercase tracking-wider text-neutral-400">
-                        {currentQ.slideTitle}
-                      </p>
-                      <h4 className="text-base sm:text-lg font-bold text-neutral-900 leading-snug">
-                        {currentQ.question}
-                      </h4>
-                    </div>
-
-                    {/* Options (A, B, C, D) */}
-                    <div className="space-y-2.5">
-                      {currentQ.options.map((opt, optIdx) => {
-                        const isSelected = userChoice === optIdx;
-                        const isRightOption = optIdx === currentQ.correctOptionIndex;
-                        const optionLetter = String.fromCharCode(65 + optIdx);
-
-                        let btnStyle = 'bg-white border-neutral-200 text-neutral-800 hover:bg-neutral-50';
-                        let badgeStyle = 'bg-neutral-100 text-neutral-700 border border-neutral-200';
-
-                        if (!quizSubmitted && isSelected) {
-                          btnStyle = 'bg-blue-50/60 border-blue-600 text-blue-600 font-medium ring-1 ring-blue-600/20';
-                          badgeStyle = 'bg-blue-600 text-white border-blue-600';
-                        } else if (quizSubmitted) {
-                          if (isRightOption) {
-                            btnStyle = 'bg-neutral-50 border-blue-600 text-blue-600 font-semibold';
-                            badgeStyle = 'bg-blue-600 text-white border-blue-600';
-                          } else if (isSelected && !isRightOption) {
-                            btnStyle = 'bg-neutral-50 border-neutral-300 text-neutral-500 line-through';
-                            badgeStyle = 'bg-neutral-200 text-neutral-600 border-neutral-300';
-                          } else {
-                            btnStyle = 'bg-white border-neutral-200 text-neutral-500 opacity-70';
-                          }
-                        }
-
-                        return (
-                          <button
-                            key={optIdx}
-                            disabled={quizSubmitted}
-                            onClick={() => setQuizAnswers(prev => ({ ...prev, [currentQ.originalIndex]: optIdx }))}
-                            className={`w-full text-left p-3.5 rounded-xl border text-xs sm:text-sm transition flex items-start gap-3.5 cursor-pointer disabled:cursor-default ${btnStyle}`}
-                          >
-                            <span className={`w-6 h-6 rounded-lg font-mono text-xs font-bold flex items-center justify-center shrink-0 mt-0.5 ${badgeStyle}`}>
-                              {optionLetter}
-                            </span>
-                            <span className="flex-1 leading-relaxed">{opt}</span>
-                            {quizSubmitted && isRightOption && (
-                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-blue-600 text-white font-semibold shrink-0 self-center">
-                                Correct
-                              </span>
-                            )}
-                            {quizSubmitted && isSelected && !isRightOption && (
-                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-neutral-200 text-neutral-700 font-semibold shrink-0 self-center">
-                                Your Choice
-                              </span>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Explanation Card (Shown when answered or submitted) */}
-                    {(quizSubmitted || isAnswered) && (
-                      <div className="bg-neutral-50 border border-neutral-200 rounded-xl p-4 flex items-start gap-3 text-xs animate-in fade-in">
-                        <div className="w-6 h-6 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 mt-0.5">
-                          <BookOpen className="w-3.5 h-3.5" />
-                        </div>
-                        <div className="space-y-1 flex-1">
-                          <div className="flex items-center justify-between">
-                            <span className="font-semibold text-neutral-900">
-                              {isAnswered
-                                ? isCorrect
-                                  ? 'Correct Answer — Key Principle'
-                                  : `Correct Answer is ${String.fromCharCode(65 + currentQ.correctOptionIndex)}`
-                                : 'Key Principle'}
-                            </span>
-                          </div>
-                          <p className="text-neutral-600 leading-relaxed">
-                            {currentQ.explanation}
-                          </p>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Bottom Navigation Buttons (Previous, Next, Grade) */}
-                    <div className="flex items-center justify-between text-xs text-neutral-600 pt-3 border-t border-neutral-100">
-                      <button
-                        disabled={safeQuizIndex <= 0}
-                        onClick={() => setCurrentQuizIndex(prev => Math.max(0, prev - 1))}
-                        className="px-4 py-2 rounded-lg border border-neutral-200 hover:bg-neutral-50 disabled:opacity-30 disabled:pointer-events-none transition flex items-center gap-1.5 font-medium cursor-pointer"
-                      >
-                        <ChevronLeft className="w-4 h-4" />
-                        <span>Previous</span>
-                      </button>
-
-                      <div className="flex items-center gap-2">
-                        {!quizSubmitted && (
-                          <button
-                            onClick={() => setQuizSubmitted(true)}
-                            disabled={answeredCount === 0}
-                            className="px-4 py-2 rounded-lg border border-neutral-200 bg-white hover:bg-neutral-50 disabled:opacity-40 text-neutral-800 text-xs font-semibold transition cursor-pointer"
-                          >
-                            Grade ({answeredCount}/{totalCount})
-                          </button>
-                        )}
-
-                        {safeQuizIndex < visibleQuizQuestions.length - 1 ? (
-                          <button
-                            onClick={() => setCurrentQuizIndex(prev => Math.min(visibleQuizQuestions.length - 1, prev + 1))}
-                            className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold transition flex items-center gap-1.5 shadow-xs cursor-pointer"
-                          >
-                            <span>Next</span>
-                            <ChevronRight className="w-4 h-4" />
-                          </button>
-                        ) : !quizSubmitted ? (
-                          <button
-                            onClick={() => setQuizSubmitted(true)}
-                            disabled={answeredCount === 0}
-                            className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white text-xs font-semibold transition shadow-xs cursor-pointer"
-                          >
-                            Submit & Finish
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => setCurrentQuizIndex(0)}
-                            className="px-4 py-2 rounded-lg border border-neutral-200 hover:bg-neutral-50 text-neutral-800 text-xs font-medium transition cursor-pointer"
-                          >
-                            Back to Start
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                );
-              })()}
+            <div className="pt-4">
+              <UniversityObjectivesExam
+                key={activePackage.id}
+                title={activePackage.deckTitle}
+                pages={activePackage.slides.map((s) => ({
+                  pageNumber: s.pageNumber,
+                  text:
+                    s.rawSlideText ||
+                    [s.title, s.coreRule, ...(s.simplifiedPoints || [])]
+                      .filter(Boolean)
+                      .join('\n'),
+                }))}
+                customApiKey={customApiKey}
+                onJumpToSlide={(pageNumber) => {
+                  const sIdx = activePackage.slides.findIndex((s) => s.pageNumber === pageNumber);
+                  if (sIdx !== -1) {
+                    setSelectedSlideIndex(sIdx);
+                    setActiveTab('slides');
+                  }
+                }}
+              />
             </div>
           )}
         </div>

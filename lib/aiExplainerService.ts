@@ -1,7 +1,8 @@
-// Live AI Slide Simplification & Plain-English Explanation Service
-// Uses Gemini 2.0 Flash when GEMINI_API_KEY is present, and automatically falls back to
-// a zero-key OpenAI-compatible reasoning LLM (Pollinations openai-fast) so every student
-// gets genuine AI comprehension, plain-English simplification, and real-world analogies out of the box.
+// Live AI Slide Simplification, Objectives & Plain-English Explanation Service
+// Provider waterfall:
+//   1. Groq (openai/gpt-oss-120b with qwen/qwen3.8-27b fallback) via GROQ_API_KEY
+//   2. Google Gemini 2.0 Flash via GEMINI_API_KEY
+//   3. Zero-key OpenAI-compatible fallback (Pollinations openai-fast)
 
 import { DetailedTakeaway, ActiveRecallPrompt } from './universitySlides';
 import {
@@ -22,9 +23,58 @@ export interface AISimplifiedSlideResult {
   activeRecallPrompt: ActiveRecallPrompt;
 }
 
+async function callGroqModel(
+  groqKey: string,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string,
+  options: { timeoutMs: number; maxOutputTokens: number }
+): Promise<{ content: string | null; retryable: boolean }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  try {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${groqKey}`,
+        'Content-Type': 'application/json',
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.25,
+        max_tokens: options.maxOutputTokens,
+        ...(model.startsWith('openai/gpt-oss-') ? { reasoning_effort: 'low' } : {}),
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt },
+        ],
+      }),
+    });
+    clearTimeout(timer);
+
+    if (res.ok) {
+      const data = await res.json();
+      const content = data?.choices?.[0]?.message?.content;
+      if (content && typeof content === 'string' && content.trim().length > 0) {
+        return { content: content.trim(), retryable: false };
+      }
+      return { content: null, retryable: true };
+    }
+
+    const errText = await res.text().catch(() => '');
+    console.warn(`Groq (${model}) HTTP ${res.status}:`, errText.slice(0, 240));
+    return { content: null, retryable: res.status === 429 || res.status === 503 || res.status >= 500 };
+  } catch (err) {
+    clearTimeout(timer);
+    console.warn(`Groq (${model}) call notice:`, err);
+    return { content: null, retryable: true };
+  }
+}
+
 /**
- * Calls either Gemini 2.0 Flash (if apiKey provided) or the zero-key Pollinations OpenAI endpoint
- * and returns the text response.
+ * Calls Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b), Gemini 2.0 Flash,
+ * or Pollinations OpenAI fallback and returns the text response.
  */
 async function callLLMText(
   systemPrompt: string,
@@ -33,17 +83,35 @@ async function callLLMText(
     apiKey?: string;
     jsonMode?: boolean;
     timeoutMs?: number;
+    maxOutputTokens?: number;
   } = {}
 ): Promise<string | null> {
-  const { apiKey, jsonMode = false, timeoutMs = 18000 } = options;
+  const { apiKey, jsonMode = false, timeoutMs = 18000, maxOutputTokens = 4096 } = options;
 
-  // 1. Try Gemini 2.0 Flash first if an API key is configured
-  if (apiKey && apiKey.trim().length > 10) {
+  // 1. Try Groq (openai/gpt-oss-120b -> qwen/qwen3.8-27b fallback)
+  const groqKey = (process.env.GROQ_API_KEY || '').trim();
+  if (groqKey.length > 10) {
+    const primary = await callGroqModel(groqKey, 'openai/gpt-oss-120b', systemPrompt, userPrompt, {
+      timeoutMs,
+      maxOutputTokens,
+    });
+    if (primary.content) return primary.content;
+
+    const secondary = await callGroqModel(groqKey, 'qwen/qwen3.8-27b', systemPrompt, userPrompt, {
+      timeoutMs,
+      maxOutputTokens,
+    });
+    if (secondary.content) return secondary.content;
+  }
+
+  // 2. Try Gemini 2.0 Flash if configured
+  const effectiveGeminiKey = (apiKey || process.env.GEMINI_API_KEY || '').trim();
+  if (effectiveGeminiKey.length > 10) {
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey.trim()}`,
+        `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${effectiveGeminiKey}`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -57,7 +125,7 @@ async function callLLMText(
             ],
             generationConfig: {
               temperature: 0.25,
-              maxOutputTokens: 4096,
+              maxOutputTokens,
               ...(jsonMode ? { responseMimeType: 'application/json' } : {})
             }
           })
@@ -77,7 +145,7 @@ async function callLLMText(
     }
   }
 
-  // 2. Zero-Key OpenAI-compatible LLM (Pollinations openai-fast)
+  // 3. Zero-Key OpenAI-compatible LLM (Pollinations openai-fast)
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -119,19 +187,20 @@ async function callLLMText(
  */
 function safeParseJSON<T = any>(rawText: string | null): T | null {
   if (!rawText) return null;
+  const withoutThinking = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   try {
-    const cleaned = rawText
+    const cleaned = withoutThinking
       .replace(/^```(?:json)?\s*/i, '')
       .replace(/\s*```$/i, '')
       .trim();
     return JSON.parse(cleaned) as T;
   } catch {
     // Try extracting the first {...} block
-    const firstBrace = rawText.indexOf('{');
-    const lastBrace = rawText.lastIndexOf('}');
+    const firstBrace = withoutThinking.indexOf('{');
+    const lastBrace = withoutThinking.lastIndexOf('}');
     if (firstBrace !== -1 && lastBrace > firstBrace) {
       try {
-        return JSON.parse(rawText.slice(firstBrace, lastBrace + 1)) as T;
+        return JSON.parse(withoutThinking.slice(firstBrace, lastBrace + 1)) as T;
       } catch {
         return null;
       }
@@ -495,4 +564,369 @@ Return ONLY valid JSON in this exact format:
   );
 
   return results;
+}
+
+// ---------------------------------------------------------------------------
+// University Objectives (UG Legon Sakai-Style 4-Option MCQ Assessment)
+// ---------------------------------------------------------------------------
+
+export interface UniversityObjectiveQuestion {
+  id: string;
+  question: string;
+  options: [string, string, string, string];
+  correctOptionIndex: 0 | 1 | 2 | 3;
+  explanation: string;
+  sourcePage?: number;
+}
+
+function isBoilerplateLine(text: string): boolean {
+  const lower = text.toLowerCase();
+  if (/\.{4,}|\bpage\s+\d+\b|\bcopyright\b|\ball rights reserved\b|\btable of contents\b/i.test(lower)) {
+    return true;
+  }
+  return text.length < 30;
+}
+
+function getSubstantivePages(
+  pages: Array<{ pageNumber: number; text: string }>
+): Array<{ pageNumber: number; text: string }> {
+  const cleaned = pages
+    .map((p) => ({
+      pageNumber: Number(p.pageNumber) || 1,
+      text: String(p.text || '').replace(/\s+/g, ' ').trim(),
+    }))
+    .filter((p) => p.text.length >= 40);
+
+  // Skip front-matter cover/TOC pages if there are plenty of substantive pages later
+  if (cleaned.length > 6) {
+    const withoutFrontToc = cleaned.filter(
+      (p, idx) => idx > 1 || !/table of contents|course outline|syllabus|references/i.test(p.text)
+    );
+    if (withoutFrontToc.length >= 4) return withoutFrontToc;
+  }
+
+  return cleaned;
+}
+
+function sampleSegmentWithinBudget(
+  segmentPages: Array<{ pageNumber: number; text: string }>,
+  maxTotalChars: number
+): Array<{ pageNumber: number; text: string }> {
+  if (segmentPages.length === 0) return [];
+  const totalLen = segmentPages.reduce((sum, p) => sum + p.text.length, 0);
+  if (totalLen <= maxTotalChars) return segmentPages;
+
+  const targetPageCount = Math.min(segmentPages.length, 8);
+  const perPageBudget = Math.max(280, Math.floor(maxTotalChars / targetPageCount));
+  const selected: Array<{ pageNumber: number; text: string }> = [];
+
+  for (let i = 0; i < targetPageCount; i++) {
+    const idx = Math.min(
+      segmentPages.length - 1,
+      Math.floor((i * segmentPages.length) / targetPageCount)
+    );
+    const page = segmentPages[idx];
+    if (!selected.some((s) => s.pageNumber === page.pageNumber)) {
+      selected.push({
+        pageNumber: page.pageNumber,
+        text: page.text.slice(0, perPageBudget),
+      });
+    }
+  }
+
+  return selected;
+}
+
+function shuffleFourOptions(
+  rawOptions: string[],
+  rawCorrectIdx: number,
+  seed: number
+): { options: [string, string, string, string]; correctOptionIndex: 0 | 1 | 2 | 3 } {
+  const indexed = rawOptions.slice(0, 4).map((text, idx) => ({
+    text: text.trim(),
+    isCorrect: idx === rawCorrectIdx,
+  }));
+
+  const order = [0, 1, 2, 3];
+  for (let i = order.length - 1; i > 0; i--) {
+    const j = Math.abs((seed * 31 + i * 17) % (i + 1));
+    const tmp = order[i];
+    order[i] = order[j];
+    order[j] = tmp;
+  }
+
+  const rotated = order.map((idx) => indexed[idx]);
+  const correctPos = Math.max(
+    0,
+    rotated.findIndex((o) => o.isCorrect)
+  ) as 0 | 1 | 2 | 3;
+
+  return {
+    options: [rotated[0].text, rotated[1].text, rotated[2].text, rotated[3].text],
+    correctOptionIndex: correctPos,
+  };
+}
+
+function parseObjectiveBatch(
+  parsed: { questions?: any[] } | null,
+  idPrefix: string,
+  maxItems: number
+): UniversityObjectiveQuestion[] {
+  const out: UniversityObjectiveQuestion[] = [];
+  if (!parsed || !Array.isArray(parsed.questions)) return out;
+
+  for (let i = 0; i < parsed.questions.length; i++) {
+    const q = parsed.questions[i];
+    if (!q || typeof q.question !== 'string' || !Array.isArray(q.options)) continue;
+
+    const cleanStem = q.question.trim();
+    const dedupedOptions: string[] = [];
+    const seen = new Set<string>();
+    for (const opt of q.options) {
+      if (typeof opt !== 'string') continue;
+      const cleaned = opt.replace(/^[A-Da-d][\).:\-]\s+/, '').trim();
+      const key = cleaned.toLowerCase();
+      if (cleaned && !seen.has(key)) {
+        seen.add(key);
+        dedupedOptions.push(cleaned);
+      }
+    }
+
+    if (!cleanStem || dedupedOptions.length < 4) continue;
+
+    const rawCorrect = Number(q.correctIndex);
+    const boundedCorrect =
+      Number.isInteger(rawCorrect) && rawCorrect >= 0 && rawCorrect <= 3 ? rawCorrect : 0;
+
+    const { options, correctOptionIndex } = shuffleFourOptions(
+      dedupedOptions.slice(0, 4),
+      boundedCorrect,
+      i + cleanStem.length
+    );
+
+    out.push({
+      id: `${idPrefix}-${i + 1}`,
+      question: cleanStem,
+      options,
+      correctOptionIndex,
+      explanation:
+        typeof q.explanation === 'string' && q.explanation.trim()
+          ? q.explanation.trim()
+          : `Correct answer: ${options[correctOptionIndex]}`,
+      sourcePage:
+        typeof q.sourcePage === 'number' && q.sourcePage >= 1
+          ? Math.round(q.sourcePage)
+          : undefined,
+    });
+
+    if (out.length >= maxItems) break;
+  }
+
+  return out;
+}
+
+function buildGroundedObjectiveFallback(
+  pages: Array<{ pageNumber: number; text: string }>,
+  count: number
+): UniversityObjectiveQuestion[] {
+  // Sample sentences evenly across ALL pages from start to finish (never stuck on page 1)
+  const perPageBuckets: Array<Array<{ pageNumber: number; term: string; statement: string }>> = [];
+
+  for (const p of pages) {
+    const clean = String(p.text || '').replace(/\s+/g, ' ').trim();
+    if (clean.length < 40) continue;
+    const sentences = clean
+      .split(/(?<=[.!?])\s+/)
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 35 && s.length <= 240 && !isBoilerplateLine(s));
+
+    const bucket: Array<{ pageNumber: number; term: string; statement: string }> = [];
+    for (const sentence of sentences.slice(0, 3)) {
+      const colonIdx = sentence.indexOf(':');
+      if (colonIdx > 2 && colonIdx < 55 && sentence.length - colonIdx > 18) {
+        bucket.push({
+          pageNumber: p.pageNumber,
+          term: sentence.slice(0, colonIdx).trim(),
+          statement: sentence.slice(colonIdx + 1).trim(),
+        });
+      } else {
+        bucket.push({
+          pageNumber: p.pageNumber,
+          term: '',
+          statement: sentence,
+        });
+      }
+    }
+    if (bucket.length > 0) perPageBuckets.push(bucket);
+  }
+
+  // Round-robin pick across spread page buckets so questions span the whole document
+  const selectedCandidates: Array<{ pageNumber: number; term: string; statement: string }> = [];
+  const step = Math.max(1, Math.floor(perPageBuckets.length / Math.max(1, count)));
+  let round = 0;
+  while (selectedCandidates.length < count && round < 3) {
+    for (let i = 0; i < perPageBuckets.length && selectedCandidates.length < count; i += step) {
+      const item = perPageBuckets[i][round];
+      if (item) selectedCandidates.push(item);
+    }
+    round += 1;
+  }
+
+  const allStatements = perPageBuckets.flatMap((b) => b.map((x) => x.statement));
+  const questions: UniversityObjectiveQuestion[] = [];
+
+  for (let i = 0; i < Math.min(count, selectedCandidates.length); i++) {
+    const item = selectedCandidates[i];
+    const distractors = allStatements.filter((s) => s !== item.statement).slice(0, 3);
+    while (distractors.length < 3) {
+      distractors.push(
+        `This statement applies to an unrelated theoretical framework (${distractors.length + 1}).`
+      );
+    }
+
+    const { options, correctOptionIndex } = shuffleFourOptions(
+      [item.statement, distractors[0], distractors[1], distractors[2]],
+      0,
+      i + item.pageNumber
+    );
+
+    const stem = item.term
+      ? `Which statement best describes "${item.term}"?`
+      : `Which of the following statements from the lecture material is accurate?`;
+
+    questions.push({
+      id: `obj-${item.pageNumber}-${i + 1}`,
+      question: stem,
+      options,
+      correctOptionIndex,
+      explanation: item.statement,
+      sourcePage: item.pageNumber,
+    });
+  }
+
+  return questions;
+}
+
+export async function generateObjectiveQuestionsWithAI(params: {
+  title: string;
+  pages: Array<{ pageNumber: number; text: string }>;
+  questionCount?: number;
+  apiKey?: string;
+}): Promise<{ questions: UniversityObjectiveQuestion[]; source: 'ai' | 'grounded' }> {
+  const count = Math.min(40, Math.max(5, Math.round(Number(params.questionCount) || 20)));
+  const substantive = getSubstantivePages(params.pages);
+
+  if (substantive.length === 0) {
+    return { questions: [], source: 'grounded' };
+  }
+
+  const hasGeminiKey = Boolean((params.apiKey || process.env.GEMINI_API_KEY || '').trim().length > 10);
+  const hasGroqKey = Boolean((process.env.GROQ_API_KEY || '').trim().length > 10);
+
+  const numBatches =
+    hasGeminiKey || hasGroqKey
+      ? count <= 15
+        ? 1
+        : count <= 25
+        ? 2
+        : 3
+      : Math.min(5, Math.max(1, Math.ceil(count / 5)));
+
+  const perBatchCharBudget = hasGeminiKey ? 16000 : hasGroqKey ? 8000 : 3500;
+  const basePerBatch = Math.ceil(count / numBatches);
+
+  const batches: Array<{
+    batchIdx: number;
+    batchCount: number;
+    segment: Array<{ pageNumber: number; text: string }>;
+  }> = [];
+
+  for (let b = 0; b < numBatches; b++) {
+    const startIdx = Math.floor((b * substantive.length) / numBatches);
+    const endIdx = Math.max(
+      startIdx + 1,
+      Math.floor(((b + 1) * substantive.length) / numBatches)
+    );
+    const slice = substantive.slice(startIdx, endIdx);
+    const sampled = sampleSegmentWithinBudget(slice, perBatchCharBudget);
+    if (sampled.length > 0) {
+      batches.push({
+        batchIdx: b,
+        batchCount: basePerBatch,
+        segment: sampled,
+      });
+    }
+  }
+
+  const collected: UniversityObjectiveQuestion[] = [];
+  const seenStems = new Set<string>();
+
+  // Sequential batching on Groq keeps requests safely under the free 12k TPM burst ceiling
+  const concurrency = hasGroqKey && !hasGeminiKey ? 1 : 2;
+  for (let start = 0; start < batches.length; start += concurrency) {
+    const group = batches.slice(start, start + concurrency);
+    const batchResults = await Promise.all(
+      group.map(async ({ batchIdx, batchCount, segment }) => {
+        const materialBlock = segment
+          .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}`)
+          .join('\n\n---\n\n');
+
+        const systemPrompt = `You are a University of Ghana (Legon) lecturer creating Sakai-style objective multiple-choice examination questions from the provided section of course material.
+
+Rules:
+1. Create exactly ${batchCount} distinct undergraduate objective questions testing real concepts, definitions, mechanisms, comparisons, and applications directly from this section.
+2. NEVER start a question with "According to page", "According to chapter", or "In this slide". Write clean, direct exam stems.
+3. Spread questions across ALL pages shown below rather than focusing only on the first page.
+4. Each question MUST have 4 plausible, distinct options and "correctIndex" (0-3), a concise 1-2 sentence explanation, and "sourcePage" matching a [PAGE X] number.
+5. Output ONLY valid JSON.`;
+
+        const userPrompt = `Course: "${params.title || 'Uploaded Course Material'}" (Section ${batchIdx + 1} of ${batches.length})
+Generate ${batchCount} objective questions from these pages:
+
+${materialBlock}
+
+Return strictly valid JSON:
+{
+  "questions": [
+    {
+      "question": "Direct university exam question?",
+      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "correctIndex": 0,
+      "explanation": "Concise 1-2 sentence explanation.",
+      "sourcePage": ${segment[0].pageNumber}
+    }
+  ]
+}`;
+
+        const raw = await callLLMText(systemPrompt, userPrompt, {
+          apiKey: params.apiKey,
+          jsonMode: true,
+          timeoutMs: 24000,
+          maxOutputTokens: hasGeminiKey ? 8192 : hasGroqKey ? 4096 : 3000,
+        });
+
+        const parsed = safeParseJSON<{ questions?: any[] }>(raw);
+        return parseObjectiveBatch(parsed, `obj-ai-b${batchIdx}`, batchCount + 2);
+      })
+    );
+
+    for (const items of batchResults) {
+      for (const item of items) {
+        const key = item.question.toLowerCase().replace(/[^a-z0-9]/g, '');
+        if (!seenStems.has(key)) {
+          seenStems.add(key);
+          collected.push(item);
+        }
+      }
+    }
+  }
+
+  if (collected.length >= 3) {
+    return { questions: collected.slice(0, count), source: 'ai' };
+  }
+
+  return {
+    questions: buildGroundedObjectiveFallback(substantive, count),
+    source: 'grounded',
+  };
 }
