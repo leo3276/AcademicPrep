@@ -14,16 +14,13 @@ import {
 import { useAuth } from '@/lib/authContext';
 import { getSessionToken } from '@/lib/apiClient';
 import {
-  CORE_SUBJECT_IDS,
   DEFAULT_GLOBAL_EXAM_SETTINGS,
-  ELECTIVE_SUBJECT_IDS,
   GLOBAL_EXAM_SEAT_CAPACITY,
   GLOBAL_EXAM_START_ISO,
   GLOBAL_EXAM_SUBJECTS,
-  GlobalExamPackageId,
   GlobalExamSettings,
   normalizeGlobalExamSettings,
-  resolveGlobalExamSelection,
+  resolveGlobalExamSubjectsSelection,
 } from '@/lib/globalExamsConfig';
 import GlobalExamCheckoutModal from '@/components/GlobalExamCheckoutModal';
 import GlobalExamStepHeader from '@/components/GlobalExamStepHeader';
@@ -44,9 +41,7 @@ export default function GlobalExamsPackagesPage() {
   const [seatStats, setSeatStats] = useState<SeatStatsResponse | null>(null);
   const [loadingSeats, setLoadingSeats] = useState(true);
 
-  const [selectedPackage, setSelectedPackage] = useState<GlobalExamPackageId>('single');
-  const [singleSubjectId, setSingleSubjectId] = useState<string>('math');
-  const [bundleType, setBundleType] = useState<'core' | 'electives'>('core');
+  const [selectedSubjectIds, setSelectedSubjectIds] = useState<string[]>([]);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
 
   const loadSeatStats = useCallback(async () => {
@@ -83,45 +78,64 @@ export default function GlobalExamsPackagesPage() {
 
   const settings = seatStats?.settings || DEFAULT_GLOBAL_EXAM_SETTINGS;
   const prices = settings.pricesGhs;
+  const capacity = seatStats?.capacity || settings.seatCapacity || GLOBAL_EXAM_SEAT_CAPACITY;
+  const examStartIso = seatStats?.examStartIso || settings.examStartIso || GLOBAL_EXAM_START_ISO;
+
+  const minDiscount = settings.bulkDiscountMinSubjects || DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountMinSubjects;
+  const discountGhs = settings.bulkDiscountGhs ?? DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountGhs;
+
   const disabledSet = useMemo(
     () => new Set(settings.disabledSubjectIds || []),
     [settings.disabledSubjectIds]
   );
 
-  const examStartIso = seatStats?.examStartIso || settings.examStartIso || GLOBAL_EXAM_START_ISO;
+  // Clean out any selected subjects that became owned, disabled, or full when seatStats updates
+  useEffect(() => {
+    if (!seatStats) return;
+    setSelectedSubjectIds((prev) => {
+      const next = prev.filter((id) => {
+        if (disabledSet.has(id)) return false;
+        if (seatStats.mySeats?.[id]) return false;
+        if ((seatStats.seatCounts?.[id] || 0) >= capacity) return false;
+        return true;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }, [seatStats, disabledSet, capacity]);
 
-  const effectivePackageId: GlobalExamPackageId =
-    selectedPackage === 'core' || selectedPackage === 'electives'
-      ? bundleType
-      : selectedPackage;
+  const availableSubjects = useMemo(
+    () =>
+      GLOBAL_EXAM_SUBJECTS.filter((subj) => {
+        if (disabledSet.has(subj.id)) return false;
+        if (seatStats?.mySeats?.[subj.id]) return false;
+        if ((seatStats?.seatCounts?.[subj.id] || 0) >= capacity) return false;
+        return true;
+      }),
+    [disabledSet, seatStats?.mySeats, seatStats?.seatCounts, capacity]
+  );
 
   const currentSelection = useMemo(
-    () => resolveGlobalExamSelection(effectivePackageId, singleSubjectId, prices),
-    [effectivePackageId, singleSubjectId, prices]
+    () => resolveGlobalExamSubjectsSelection(selectedSubjectIds, settings),
+    [selectedSubjectIds, settings]
   );
 
   const mySeatEntries = Object.entries(seatStats?.mySeats || {});
-  const capacity = seatStats?.capacity || settings.seatCapacity || GLOBAL_EXAM_SEAT_CAPACITY;
+  const selectedCount = currentSelection?.subjectIds.length || 0;
+  const remainingForDiscount = Math.max(0, minDiscount - selectedCount);
 
-  const isSelectionFullyOwned = Boolean(
-    currentSelection &&
-      currentSelection.subjectIds.every((id) => Boolean(seatStats?.mySeats?.[id]))
-  );
+  const toggleSubject = (subjId: string) => {
+    setSelectedSubjectIds((prev) =>
+      prev.includes(subjId) ? prev.filter((id) => id !== subjId) : [...prev, subjId]
+    );
+  };
 
-  const isSelectionFull = Boolean(
-    currentSelection &&
-      currentSelection.subjectIds.some(
-        (id) => (seatStats?.seatCounts?.[id] || 0) >= capacity && !seatStats?.mySeats?.[id]
-      )
-  );
+  const handleSelectAllAvailable = () => {
+    setSelectedSubjectIds(availableSubjects.map((s) => s.id));
+  };
 
-  const hasDisabledSelectedSubject = Boolean(
-    currentSelection && currentSelection.subjectIds.some((id) => disabledSet.has(id))
-  );
-
-  const coreSavings = Math.max(0, 4 * prices.single - prices.core);
-  const electivesSavings = Math.max(0, 5 * prices.single - prices.electives);
-  const allSavings = Math.max(0, 9 * prices.single - prices.all);
+  const handleClearSelection = () => {
+    setSelectedSubjectIds([]);
+  };
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900 pb-24">
@@ -165,182 +179,65 @@ export default function GlobalExamsPackagesPage() {
 
           <div>
             <h1 className="text-2xl sm:text-3xl font-bold text-slate-900 tracking-tight">
-              Select Your Package &amp; Subjects
+              Select Your Subjects
             </h1>
             <p className="text-xs sm:text-sm text-slate-600 mt-1">
-              No login needed to browse. You only sign in or create an account when paying.
+              GH₵ {prices.single} per subject. Select more than {minDiscount - 1} subjects ({minDiscount} or 9) to automatically get GH₵ {discountGhs} off. No login needed until checkout.
             </p>
           </div>
         </section>
 
-        {/* 3 Package Cards */}
-        <section className="space-y-6">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {/* Package 1: Single Subject */}
-            <div
-              onClick={() => setSelectedPackage('single')}
-              className={`bg-white rounded-2xl p-5 border transition cursor-pointer flex flex-col justify-between ${
-                selectedPackage === 'single'
-                  ? 'border-blue-600 ring-1 ring-blue-600 shadow-xs'
-                  : 'border-slate-200 hover:border-slate-300 shadow-2xs'
-              }`}
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Package 1
-                  </span>
-                  <span className="text-xl font-bold text-slate-900 font-mono">
-                    GH₵ {prices.single}
-                  </span>
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">Single Subject</h2>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Register and compete in any 1 JHS subject of your choice.
-                  </p>
-                </div>
-              </div>
-              <div className="mt-4 pt-3 border-t border-slate-100 text-xs font-medium text-slate-700 flex items-center justify-between">
-                <span>1 subject seat</span>
-                <span>{selectedPackage === 'single' ? 'Selected' : 'Select'}</span>
-              </div>
-            </div>
-
-            {/* Package 2: Core or Electives */}
-            <div
-              onClick={() => setSelectedPackage(bundleType)}
-              className={`bg-white rounded-2xl p-5 border transition cursor-pointer flex flex-col justify-between ${
-                selectedPackage === 'core' || selectedPackage === 'electives'
-                  ? 'border-blue-600 ring-1 ring-blue-600 shadow-xs'
-                  : 'border-slate-200 hover:border-slate-300 shadow-2xs'
-              }`}
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    Package 2
-                  </span>
-                  <span className="text-xl font-bold text-slate-900 font-mono">
-                    GH₵ {bundleType === 'core' ? prices.core : prices.electives}
-                  </span>
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">
-                    All Core or Electives
-                  </h2>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Bundle all 4 Core subjects or all 5 Elective subjects at once.
-                  </p>
-                </div>
-
-                {/* Inline Segmented Toggle */}
-                <div
-                  className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-slate-100 border border-slate-200 text-xs"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBundleType('core');
-                      setSelectedPackage('core');
-                    }}
-                    className={`py-1.5 rounded-md font-medium transition cursor-pointer ${
-                      bundleType === 'core'
-                        ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    4 Core Subjects
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setBundleType('electives');
-                      setSelectedPackage('electives');
-                    }}
-                    className={`py-1.5 rounded-md font-medium transition cursor-pointer ${
-                      bundleType === 'electives'
-                        ? 'bg-white text-slate-900 shadow-2xs font-semibold'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    5 Electives
-                  </button>
-                </div>
-              </div>
-              <div className="mt-4 pt-3 border-t border-slate-100 text-xs font-medium text-slate-700 flex items-center justify-between">
-                <span>
-                  {bundleType === 'core'
-                    ? coreSavings > 0
-                      ? `Save GH₵ ${coreSavings}`
-                      : '4 Core subjects'
-                    : electivesSavings > 0
-                    ? `Save GH₵ ${electivesSavings}`
-                    : '5 Elective subjects'}
-                </span>
-                <span>
-                  {selectedPackage === 'core' || selectedPackage === 'electives'
-                    ? 'Selected'
-                    : 'Select'}
-                </span>
-              </div>
-            </div>
-
-            {/* Package 3: All 9 Subjects */}
-            <div
-              onClick={() => setSelectedPackage('all')}
-              className={`bg-white rounded-2xl p-5 border transition cursor-pointer flex flex-col justify-between ${
-                selectedPackage === 'all'
-                  ? 'border-blue-600 ring-1 ring-blue-600 shadow-xs'
-                  : 'border-slate-200 hover:border-slate-300 shadow-2xs'
-              }`}
-            >
-              <div className="space-y-3">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold uppercase tracking-wider text-blue-600">
-                    Package 3 &bull; Best Value
-                  </span>
-                  <span className="text-xl font-bold text-slate-900 font-mono">
-                    GH₵ {prices.all}
-                  </span>
-                </div>
-                <div>
-                  <h2 className="text-base font-semibold text-slate-900">All 9 JHS Subjects</h2>
-                  <p className="text-xs text-slate-600 mt-1">
-                    Full seat entry in all 4 Core + all 5 Elective championship exams.
-                  </p>
-                </div>
-              </div>
-              <div className="mt-4 pt-3 border-t border-slate-100 text-xs font-medium text-slate-700 flex items-center justify-between">
-                <span>{allSavings > 0 ? `Save GH₵ ${allSavings}` : 'All 9 subjects'}</span>
-                <span>{selectedPackage === 'all' ? 'Selected' : 'Select'}</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Live Subject Seat Grid */}
+        {/* Live Subject Picker Card */}
+        <section>
           <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 shadow-2xs space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-900">
-                  {selectedPackage === 'single'
-                    ? `Pick Your Subject (GH₵ ${prices.single})`
-                    : effectivePackageId === 'core'
-                    ? `Included Core Subjects (GH₵ ${prices.core})`
-                    : effectivePackageId === 'electives'
-                    ? `Included Elective Subjects (GH₵ ${prices.electives})`
-                    : `All 9 Included Subjects (GH₵ ${prices.all})`}
-                </h3>
-                <p className="text-xs text-slate-500 mt-0.5">
-                  Live capacity: {capacity.toLocaleString()} seats maximum per subject.
-                </p>
+            {/* Toolbar above Grid */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedCount === 0 ? (
+                  <span className="text-xs font-medium text-slate-600">
+                    Pick any subjects below (GH₵ {prices.single} each)
+                  </span>
+                ) : discountGhs > 0 && selectedCount >= minDiscount ? (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-semibold">
+                    <Check className="w-3.5 h-3.5" />
+                    <span>
+                      {selectedCount} selected &bull; GH₵ {discountGhs} discount applied!
+                    </span>
+                  </span>
+                ) : (
+                  <span className="text-xs font-medium text-slate-700">
+                    <strong className="text-slate-900">{selectedCount} selected</strong>
+                    {discountGhs > 0
+                      ? ` • Select ${remainingForDiscount} more to save GH₵ ${discountGhs}`
+                      : ''}
+                  </span>
+                )}
               </div>
-              <span className="text-xs font-mono text-slate-500">
-                4 Core &bull; 5 Electives
-              </span>
+
+              <div className="flex items-center gap-2 self-start sm:self-auto">
+                <button
+                  type="button"
+                  disabled={
+                    availableSubjects.length === 0 ||
+                    selectedCount === availableSubjects.length
+                  }
+                  onClick={handleSelectAllAvailable}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed text-slate-800 text-xs font-medium transition cursor-pointer"
+                >
+                  Select All Available
+                </button>
+                <button
+                  type="button"
+                  disabled={selectedCount === 0}
+                  onClick={handleClearSelection}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 disabled:opacity-50 disabled:cursor-not-allowed text-slate-600 text-xs font-medium transition cursor-pointer"
+                >
+                  Clear
+                </button>
+              </div>
             </div>
 
+            {/* 9-Subject Responsive Grid */}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
               {GLOBAL_EXAM_SUBJECTS.map((subj) => {
                 const booked = seatStats?.seatCounts?.[subj.id] || 0;
@@ -348,63 +245,55 @@ export default function GlobalExamsPackagesPage() {
                 const pct = Math.min(100, Math.round((booked / capacity) * 100));
                 const ownedSeat = seatStats?.mySeats?.[subj.id];
                 const isClosed = disabledSet.has(subj.id);
-
-                const isIncluded =
-                  selectedPackage === 'single'
-                    ? singleSubjectId === subj.id
-                    : effectivePackageId === 'core'
-                    ? CORE_SUBJECT_IDS.includes(subj.id)
-                    : effectivePackageId === 'electives'
-                    ? ELECTIVE_SUBJECT_IDS.includes(subj.id)
-                    : true;
+                const isFull = booked >= capacity && !ownedSeat;
+                const isDisabled = isClosed || isFull || Boolean(ownedSeat);
+                const isSelected = !isDisabled && selectedSubjectIds.includes(subj.id);
 
                 return (
                   <button
                     key={subj.id}
                     type="button"
-                    disabled={isClosed && selectedPackage === 'single'}
+                    disabled={isDisabled}
                     onClick={() => {
-                      if (isClosed) return;
-                      if (selectedPackage === 'single') {
-                        setSingleSubjectId(subj.id);
-                      } else {
-                        setSelectedPackage('single');
-                        setSingleSubjectId(subj.id);
-                      }
+                      if (!isDisabled) toggleSubject(subj.id);
                     }}
                     className={`p-3.5 rounded-xl border text-left transition space-y-2.5 ${
-                      isClosed
-                        ? 'border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed'
-                        : isIncluded
-                        ? 'border-blue-600 bg-blue-50/40 cursor-pointer'
+                      isDisabled
+                        ? 'border-slate-200 bg-slate-50 opacity-75 cursor-not-allowed'
+                        : isSelected
+                        ? 'border-blue-600 bg-blue-50/40 ring-1 ring-blue-600 cursor-pointer'
                         : 'border-slate-200 bg-white hover:border-slate-300 cursor-pointer'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold text-slate-900">
-                            {subj.name}
-                          </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-slate-900 truncate">
+                          {subj.name}
                         </div>
-                        <span className="text-[10px] uppercase tracking-wider text-slate-500 font-medium">
-                          {subj.category === 'core' ? 'Core' : 'Elective'} &bull; {subj.code}
-                        </span>
+                        <div className="text-[10px] uppercase tracking-wider text-slate-500 font-medium mt-0.5">
+                          {subj.category === 'core' ? 'Core' : 'Elective'} &bull; {subj.code} &bull; GH₵ {prices.single}
+                        </div>
                       </div>
 
                       {isClosed ? (
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-700">
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-700 shrink-0">
                           Closed
                         </span>
                       ) : ownedSeat ? (
-                        <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
                           Seat #{String(ownedSeat.seatNumber).padStart(4, '0')}
                         </span>
-                      ) : isIncluded ? (
+                      ) : isFull ? (
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                          Full
+                        </span>
+                      ) : isSelected ? (
                         <span className="w-5 h-5 rounded-full bg-blue-600 text-white flex items-center justify-center shrink-0">
                           <Check className="w-3 h-3" />
                         </span>
-                      ) : null}
+                      ) : (
+                        <span className="w-5 h-5 rounded-full border border-slate-300 bg-white shrink-0" />
+                      )}
                     </div>
 
                     <div className="space-y-1">
@@ -426,40 +315,62 @@ export default function GlobalExamsPackagesPage() {
               })}
             </div>
 
-            {/* Bottom Action Bar */}
-            <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="flex items-center gap-2 text-xs text-slate-600">
+            {/* Bottom Summary & Pay Bar */}
+            <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 text-xs text-slate-600">
                 <ShieldCheck className="w-4 h-4 text-slate-700 shrink-0" />
-                <span>
-                  {currentSelection
-                    ? `${currentSelection.label} — ${currentSelection.subjectIds.length} ${
-                        currentSelection.subjectIds.length === 1 ? 'subject' : 'subjects'
-                      }`
-                    : 'Select a package above'}
-                </span>
+                {currentSelection ? (
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="font-medium text-slate-800">
+                      {currentSelection.subjectIds.length}{' '}
+                      {currentSelection.subjectIds.length === 1 ? 'subject' : 'subjects'} selected
+                    </span>
+                    <span className="text-slate-300">&bull;</span>
+                    {currentSelection.discountGhs && currentSelection.discountGhs > 0 ? (
+                      <span className="inline-flex items-center gap-1.5 font-mono">
+                        <span className="line-through text-slate-400">
+                          GH₵ {currentSelection.subtotalGhs}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-semibold">
+                          -GH₵ {currentSelection.discountGhs} off
+                        </span>
+                        <strong className="text-slate-900 text-sm">
+                          GH₵ {currentSelection.amountGhs}
+                        </strong>
+                      </span>
+                    ) : (
+                      <span className="font-mono text-slate-700">
+                        {currentSelection.subjectIds.length} &times; GH₵ {prices.single} ={' '}
+                        <strong className="text-slate-900 text-sm">
+                          GH₵ {currentSelection.amountGhs}
+                        </strong>
+                      </span>
+                    )}
+                  </div>
+                ) : (
+                  <span>
+                    Select at least 1 subject above (GH₵ {prices.single} each
+                    {discountGhs > 0
+                      ? `, save GH₵ ${discountGhs} on ${minDiscount}+ subjects`
+                      : ''}
+                    )
+                  </span>
+                )}
               </div>
 
               <button
                 type="button"
-                disabled={
-                  !settings.registrationOpen ||
-                  !currentSelection ||
-                  isSelectionFullyOwned ||
-                  isSelectionFull ||
-                  hasDisabledSelectedSubject
-                }
+                disabled={!settings.registrationOpen || !currentSelection}
                 onClick={() => setCheckoutOpen(true)}
                 className="px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs sm:text-sm font-semibold transition cursor-pointer shrink-0"
               >
                 {!settings.registrationOpen
                   ? 'Registration Currently Paused'
-                  : isSelectionFullyOwned
-                  ? 'Already Registered for This Selection'
-                  : hasDisabledSelectedSubject
-                  ? 'Selected Subject Closed'
-                  : isSelectionFull
-                  ? 'Selected Subject Seat Limit Reached'
-                  : `Reserve Seat & Pay GH₵ ${currentSelection?.amountGhs || prices.single}`}
+                  : !currentSelection
+                  ? 'Select at Least 1 Subject'
+                  : `Reserve ${selectedCount === 1 ? 'Seat' : 'Seats'} & Pay GH₵ ${
+                      currentSelection.amountGhs
+                    }`}
               </button>
             </div>
           </div>

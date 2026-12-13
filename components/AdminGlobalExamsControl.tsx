@@ -29,6 +29,7 @@ import {
   GlobalExamSettings,
   formatGlobalExamStartUtc,
   normalizeGlobalExamSettings,
+  resolveGlobalExamSubjectsSelection,
 } from '@/lib/globalExamsConfig';
 import type {
   AdminGlobalExamDashboard,
@@ -86,7 +87,7 @@ export default function AdminGlobalExamsControl() {
   const [grantModalOpen, setGrantModalOpen] = useState(false);
   const [grantName, setGrantName] = useState('');
   const [grantPhone, setGrantPhone] = useState('');
-  const [grantMode, setGrantMode] = useState<GlobalExamPackageId | 'custom'>('single');
+  const [grantMode, setGrantMode] = useState<GlobalExamPackageId>('custom');
   const [grantSingleSubject, setGrantSingleSubject] = useState('math');
   const [grantCustomSubjects, setGrantCustomSubjects] = useState<string[]>(['math']);
   const [grantAmountGhs, setGrantAmountGhs] = useState('10');
@@ -208,6 +209,8 @@ export default function AdminGlobalExamsControl() {
           durationMinutes: Number(draftSettings.durationMinutes),
           announcementNote: draftSettings.announcementNote,
           pricesGhs: draftSettings.pricesGhs,
+          bulkDiscountMinSubjects: Number(draftSettings.bulkDiscountMinSubjects),
+          bulkDiscountGhs: Number(draftSettings.bulkDiscountGhs),
         },
       },
       'Schedule, pricing & rules updated cleanly.'
@@ -241,14 +244,18 @@ export default function AdminGlobalExamsControl() {
     });
   };
 
-  const handleGrantModeChange = (mode: GlobalExamPackageId | 'custom') => {
+  const handleGrantModeChange = (mode: GlobalExamPackageId) => {
     setGrantMode(mode);
-    const prices = dashboard?.settings.pricesGhs || DEFAULT_GLOBAL_EXAM_SETTINGS.pricesGhs;
+    const currentSettings = dashboard?.settings || DEFAULT_GLOBAL_EXAM_SETTINGS;
+    const prices = currentSettings.pricesGhs;
     if (mode === 'single') setGrantAmountGhs(String(prices.single));
     else if (mode === 'core') setGrantAmountGhs(String(prices.core));
     else if (mode === 'electives') setGrantAmountGhs(String(prices.electives));
     else if (mode === 'all') setGrantAmountGhs(String(prices.all));
-    else setGrantAmountGhs('0');
+    else {
+      const resolved = resolveGlobalExamSubjectsSelection(grantCustomSubjects, currentSettings);
+      setGrantAmountGhs(String(resolved?.amountGhs ?? 0));
+    }
   };
 
   const handleManualGrantSubmit = async (e: React.FormEvent) => {
@@ -412,7 +419,7 @@ export default function AdminGlobalExamsControl() {
           <button
             type="button"
             onClick={() => {
-              handleGrantModeChange('single');
+              handleGrantModeChange('custom');
               setGrantModalOpen(true);
             }}
             className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition flex items-center gap-1.5 cursor-pointer"
@@ -609,14 +616,15 @@ export default function AdminGlobalExamsControl() {
 
           {/* Package Revenue Breakdown */}
           <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-4">
-            <h3 className="text-sm font-semibold text-slate-900">Package Sales Breakdown</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            <h3 className="text-sm font-semibold text-slate-900">Registration Sales Breakdown</h3>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
               {(
                 [
-                  { id: 'single', label: 'Single Subject', price: settings.pricesGhs.single },
-                  { id: 'core', label: 'All 4 Core', price: settings.pricesGhs.core },
-                  { id: 'electives', label: 'All 5 Electives', price: settings.pricesGhs.electives },
-                  { id: 'all', label: 'All 9 Subjects', price: settings.pricesGhs.all },
+                  { id: 'single', label: 'Single Subject', priceLabel: `GH₵ ${settings.pricesGhs.single}` },
+                  { id: 'custom', label: 'Multi-Subject', priceLabel: `GH₵ ${settings.pricesGhs.single}/subj` },
+                  { id: 'all', label: 'All 9 Subjects', priceLabel: `GH₵ ${settings.pricesGhs.single}/subj` },
+                  { id: 'core', label: 'All 4 Core (Legacy)', priceLabel: `GH₵ ${settings.pricesGhs.core}` },
+                  { id: 'electives', label: 'All 5 Electives (Legacy)', priceLabel: `GH₵ ${settings.pricesGhs.electives}` },
                 ] as const
               ).map((pkg) => {
                 const stats = summary?.revenueByPackage?.[pkg.id] || { count: 0, revenueGhs: 0 };
@@ -625,9 +633,9 @@ export default function AdminGlobalExamsControl() {
                     key={pkg.id}
                     className="border border-slate-200 rounded-xl p-4 bg-slate-50/50 space-y-1"
                   >
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="font-semibold text-slate-900">{pkg.label}</span>
-                      <span className="font-mono text-slate-500">GH₵ {pkg.price}</span>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-900 truncate">{pkg.label}</span>
+                      <span className="font-mono text-slate-500 shrink-0">{pkg.priceLabel}</span>
                     </div>
                     <div className="text-lg font-bold font-mono text-slate-900">
                       GH₵ {stats.revenueGhs.toFixed(2)}
@@ -916,36 +924,72 @@ export default function AdminGlobalExamsControl() {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 text-xs">
-            {(
-              [
-                { key: 'single', label: 'Single Subject (GH₵)' },
-                { key: 'core', label: 'All 4 Core (GH₵)' },
-                { key: 'electives', label: 'All 5 Electives (GH₵)' },
-                { key: 'all', label: 'All 9 Subjects (GH₵)' },
-              ] as const
-            ).map((item) => (
-              <div key={item.key}>
-                <label className="block font-medium text-slate-700 mb-1">{item.label}</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={5000}
-                  value={draftSettings.pricesGhs[item.key]}
-                  onChange={(e) =>
-                    setDraftSettings((prev) => ({
-                      ...prev,
-                      pricesGhs: {
-                        ...prev.pricesGhs,
-                        [item.key]: Number(e.target.value || 1),
-                      },
-                    }))
-                  }
-                  required
-                  className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
-                />
-              </div>
-            ))}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Price Per Subject (GH₵)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={5000}
+                value={draftSettings.pricesGhs.single}
+                onChange={(e) =>
+                  setDraftSettings((prev) => ({
+                    ...prev,
+                    pricesGhs: {
+                      ...prev.pricesGhs,
+                      single: Number(e.target.value || 1),
+                    },
+                  }))
+                }
+                required
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Bulk Discount (GH₵)
+              </label>
+              <input
+                type="number"
+                min={0}
+                max={500}
+                value={draftSettings.bulkDiscountGhs}
+                onChange={(e) =>
+                  setDraftSettings((prev) => ({
+                    ...prev,
+                    bulkDiscountGhs: Number(e.target.value || 0),
+                  }))
+                }
+                required
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+              />
+            </div>
+
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Min Subjects for Discount
+              </label>
+              <input
+                type="number"
+                min={2}
+                max={9}
+                value={draftSettings.bulkDiscountMinSubjects}
+                onChange={(e) =>
+                  setDraftSettings((prev) => ({
+                    ...prev,
+                    bulkDiscountMinSubjects: Number(e.target.value || 8),
+                  }))
+                }
+                required
+                className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono text-slate-900 focus:outline-none focus:border-slate-900"
+              />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Default 8 = more than 7 subjects
+              </p>
+            </div>
           </div>
 
           <div className="text-xs">
@@ -1118,14 +1162,14 @@ export default function AdminGlobalExamsControl() {
                 <label className="block font-medium text-slate-700 mb-1">Package</label>
                 <select
                   value={grantMode}
-                  onChange={(e) => handleGrantModeChange(e.target.value as any)}
+                  onChange={(e) => handleGrantModeChange(e.target.value as GlobalExamPackageId)}
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 focus:outline-none focus:border-slate-900"
                 >
+                  <option value="custom">Custom Subjects Selection (GH₵ {settings.pricesGhs.single}/subj)</option>
                   <option value="single">Single Subject (GH₵ {settings.pricesGhs.single})</option>
+                  <option value="all">All 9 Subjects (GH₵ {settings.pricesGhs.all})</option>
                   <option value="core">All 4 Core Subjects (GH₵ {settings.pricesGhs.core})</option>
                   <option value="electives">All 5 Elective Subjects (GH₵ {settings.pricesGhs.electives})</option>
-                  <option value="all">All 9 Subjects (GH₵ {settings.pricesGhs.all})</option>
-                  <option value="custom">Custom Subjects Selection</option>
                 </select>
               </div>
 
@@ -1157,13 +1201,17 @@ export default function AdminGlobalExamsControl() {
                           <input
                             type="checkbox"
                             checked={checked}
-                            onChange={() =>
-                              setGrantCustomSubjects((prev) =>
-                                prev.includes(s.id)
-                                  ? prev.filter((id) => id !== s.id)
-                                  : [...prev, s.id]
-                              )
-                            }
+                            onChange={() => {
+                              const nextSubjects = grantCustomSubjects.includes(s.id)
+                                ? grantCustomSubjects.filter((id) => id !== s.id)
+                                : [...grantCustomSubjects, s.id];
+                              setGrantCustomSubjects(nextSubjects);
+                              const resolved = resolveGlobalExamSubjectsSelection(
+                                nextSubjects,
+                                dashboard?.settings || DEFAULT_GLOBAL_EXAM_SETTINGS
+                              );
+                              setGrantAmountGhs(String(resolved?.amountGhs ?? 0));
+                            }}
                           />
                           <span>{s.name}</span>
                         </label>

@@ -624,9 +624,51 @@ function getSubstantivePages(
   return cleaned;
 }
 
+function normalizeStemKey(text: string): string {
+  return String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+function tokenizeStemWords(text: string): Set<string> {
+  const words = String(text || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4);
+  return new Set(words);
+}
+
+function isDuplicateOrNearDuplicate(
+  stem: string,
+  excludedNormSet: Set<string>,
+  excludedTokenSets: Array<Set<string>>
+): boolean {
+  const norm = normalizeStemKey(stem);
+  if (!norm) return true;
+  if (excludedNormSet.has(norm)) return true;
+
+  const candidateTokens = tokenizeStemWords(stem);
+  if (candidateTokens.size === 0) return false;
+
+  for (const prevTokens of excludedTokenSets) {
+    if (prevTokens.size === 0) continue;
+    let intersection = 0;
+    for (const w of candidateTokens) {
+      if (prevTokens.has(w)) intersection += 1;
+    }
+    const union = candidateTokens.size + prevTokens.size - intersection;
+    if (union > 0 && intersection / union >= 0.65) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function sampleSegmentWithinBudget(
   segmentPages: Array<{ pageNumber: number; text: string }>,
-  maxTotalChars: number
+  maxTotalChars: number,
+  variationOffset = 0
 ): Array<{ pageNumber: number; text: string }> {
   if (segmentPages.length === 0) return [];
   const totalLen = segmentPages.reduce((sum, p) => sum + p.text.length, 0);
@@ -637,11 +679,9 @@ function sampleSegmentWithinBudget(
   const selected: Array<{ pageNumber: number; text: string }> = [];
 
   for (let i = 0; i < targetPageCount; i++) {
-    const idx = Math.min(
-      segmentPages.length - 1,
-      Math.floor((i * segmentPages.length) / targetPageCount)
-    );
-    const page = segmentPages[idx];
+    const baseIdx = Math.floor((i * segmentPages.length) / targetPageCount);
+    const shiftedIdx = (baseIdx + Math.max(0, variationOffset)) % segmentPages.length;
+    const page = segmentPages[shiftedIdx];
     if (!selected.some((s) => s.pageNumber === page.pageNumber)) {
       selected.push({
         pageNumber: page.pageNumber,
@@ -743,8 +783,13 @@ function parseObjectiveBatch(
 
 function buildGroundedObjectiveFallback(
   pages: Array<{ pageNumber: number; text: string }>,
-  count: number
+  count: number,
+  excludeQuestions: string[] = [],
+  variationOffset = 0
 ): UniversityObjectiveQuestion[] {
+  const excludedNorm = new Set(excludeQuestions.map(normalizeStemKey).filter(Boolean));
+  const excludedTokens = excludeQuestions.map(tokenizeStemWords);
+
   // Sample sentences evenly across ALL pages from start to finish (never stuck on page 1)
   const perPageBuckets: Array<Array<{ pageNumber: number; term: string; statement: string }>> = [];
 
@@ -757,7 +802,7 @@ function buildGroundedObjectiveFallback(
       .filter((s) => s.length >= 35 && s.length <= 240 && !isBoilerplateLine(s));
 
     const bucket: Array<{ pageNumber: number; term: string; statement: string }> = [];
-    for (const sentence of sentences.slice(0, 3)) {
+    for (const sentence of sentences.slice(0, 5)) {
       const colonIdx = sentence.indexOf(':');
       if (colonIdx > 2 && colonIdx < 55 && sentence.length - colonIdx > 18) {
         bucket.push({
@@ -776,23 +821,36 @@ function buildGroundedObjectiveFallback(
     if (bucket.length > 0) perPageBuckets.push(bucket);
   }
 
-  // Round-robin pick across spread page buckets so questions span the whole document
+  // Round-robin pick across spread page buckets shifted by variationOffset
   const selectedCandidates: Array<{ pageNumber: number; term: string; statement: string }> = [];
   const step = Math.max(1, Math.floor(perPageBuckets.length / Math.max(1, count)));
-  let round = 0;
-  while (selectedCandidates.length < count && round < 3) {
-    for (let i = 0; i < perPageBuckets.length && selectedCandidates.length < count; i += step) {
-      const item = perPageBuckets[i][round];
+  const bucketCount = perPageBuckets.length;
+  for (let r = 0; r < 5 && selectedCandidates.length < count * 2; r++) {
+    const roundIdx = (r + variationOffset) % 5;
+    for (let offset = 0; offset < bucketCount && selectedCandidates.length < count * 2; offset += step) {
+      const bIdx = (offset + (variationOffset % Math.max(1, step))) % bucketCount;
+      const item = perPageBuckets[bIdx][roundIdx];
       if (item) selectedCandidates.push(item);
     }
-    round += 1;
   }
 
   const allStatements = perPageBuckets.flatMap((b) => b.map((x) => x.statement));
   const questions: UniversityObjectiveQuestion[] = [];
 
-  for (let i = 0; i < Math.min(count, selectedCandidates.length); i++) {
+  for (let i = 0; i < selectedCandidates.length && questions.length < count; i++) {
     const item = selectedCandidates[i];
+    const stem = item.term
+      ? `Which statement best describes "${item.term}"?`
+      : `Which of the following statements from the lecture material is accurate?`;
+
+    if (
+      isDuplicateOrNearDuplicate(stem, excludedNorm, excludedTokens) &&
+      questions.length < count
+    ) {
+      // Skip if this exact stem or very close stem was already used
+      if (excludedNorm.has(normalizeStemKey(stem))) continue;
+    }
+
     const distractors = allStatements.filter((s) => s !== item.statement).slice(0, 3);
     while (distractors.length < 3) {
       distractors.push(
@@ -803,15 +861,14 @@ function buildGroundedObjectiveFallback(
     const { options, correctOptionIndex } = shuffleFourOptions(
       [item.statement, distractors[0], distractors[1], distractors[2]],
       0,
-      i + item.pageNumber
+      i + item.pageNumber + variationOffset
     );
 
-    const stem = item.term
-      ? `Which statement best describes "${item.term}"?`
-      : `Which of the following statements from the lecture material is accurate?`;
+    excludedNorm.add(normalizeStemKey(stem));
+    excludedTokens.push(tokenizeStemWords(stem));
 
     questions.push({
-      id: `obj-${item.pageNumber}-${i + 1}`,
+      id: `obj-s${variationOffset + 1}-${item.pageNumber}-${questions.length + 1}`,
       question: stem,
       options,
       correctOptionIndex,
@@ -827,6 +884,8 @@ export async function generateObjectiveQuestionsWithAI(params: {
   title: string;
   pages: Array<{ pageNumber: number; text: string }>;
   questionCount?: number;
+  excludeQuestions?: string[];
+  setNumber?: number;
   apiKey?: string;
 }): Promise<{
   questions: UniversityObjectiveQuestion[];
@@ -834,6 +893,12 @@ export async function generateObjectiveQuestionsWithAI(params: {
   provider: LLMProviderUsed;
 }> {
   const count = Math.min(40, Math.max(5, Math.round(Number(params.questionCount) || 20)));
+  const setNum = Math.max(1, Math.round(Number(params.setNumber) || 1));
+  const variationOffset = Math.max(0, setNum - 1);
+  const excludeList = Array.isArray(params.excludeQuestions)
+    ? params.excludeQuestions.map((s) => String(s || '').trim()).filter(Boolean).slice(0, 80)
+    : [];
+
   const substantive = getSubstantivePages(params.pages);
 
   if (substantive.length === 0) {
@@ -868,7 +933,7 @@ export async function generateObjectiveQuestionsWithAI(params: {
       Math.floor(((b + 1) * substantive.length) / numBatches)
     );
     const slice = substantive.slice(startIdx, endIdx);
-    const sampled = sampleSegmentWithinBudget(slice, perBatchCharBudget);
+    const sampled = sampleSegmentWithinBudget(slice, perBatchCharBudget, variationOffset);
     if (sampled.length > 0) {
       batches.push({
         batchIdx: b,
@@ -879,8 +944,17 @@ export async function generateObjectiveQuestionsWithAI(params: {
   }
 
   const collected: UniversityObjectiveQuestion[] = [];
-  const seenStems = new Set<string>();
+  const excludedNormSet = new Set<string>(excludeList.map(normalizeStemKey).filter(Boolean));
+  const excludedTokenSets: Array<Set<string>> = excludeList.map(tokenizeStemWords);
   let usedProvider: LLMProviderUsed = 'grounded';
+
+  const exclusionPromptBlock =
+    excludeList.length > 0
+      ? `\nPREVIOUSLY ASKED QUESTIONS (DO NOT REPEAT, REWORD, OR TEST THE EXACT SAME FACT):\n${excludeList
+          .slice(0, 45)
+          .map((q, idx) => `${idx + 1}. ${q.slice(0, 110)}`)
+          .join('\n')}\nFocus on untested concepts, different details, mechanisms, examples, and other pages in the material.\n`
+      : '';
 
   // Run sequentially unless Gemini is explicitly available so Groq TPM and Pollinations rate limits don't burst-429
   const concurrency = hasGeminiKey ? 2 : 1;
@@ -891,19 +965,19 @@ export async function generateObjectiveQuestionsWithAI(params: {
         const materialBlock = segment
           .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}`)
           .join('\n\n---\n\n');
+        const requestCount = Math.min(batchCount + 2, 16);
 
-        const systemPrompt = `You are a University of Ghana (Legon) lecturer creating Sakai-style objective multiple-choice examination questions from the provided section of course material.
+        const systemPrompt = `You are a University of Ghana (Legon) lecturer creating Set #${setNum} of Sakai-style objective multiple-choice examination questions from the provided section of course material.
 
 Rules:
-1. Create exactly ${batchCount} distinct undergraduate objective questions testing real concepts, definitions, mechanisms, comparisons, and applications directly from this section.
+1. Create exactly ${requestCount} distinct undergraduate objective questions testing real concepts, definitions, mechanisms, comparisons, and applications directly from this section.
 2. NEVER start a question with "According to page", "According to chapter", or "In this slide". Write clean, direct exam stems.
 3. Spread questions across ALL pages shown below rather than focusing only on the first page.
 4. Each question MUST have 4 plausible, distinct options and "correctIndex" (0-3), a concise 1-2 sentence explanation, and "sourcePage" matching a [PAGE X] number.
 5. Output ONLY valid JSON.`;
 
-        const userPrompt = `Course: "${params.title || 'Uploaded Course Material'}" (Section ${batchIdx + 1} of ${batches.length})
-Generate ${batchCount} objective questions from these pages:
-
+        const userPrompt = `Course: "${params.title || 'Uploaded Course Material'}" (Set #${setNum}, Section ${batchIdx + 1} of ${batches.length})
+Generate ${requestCount} NEW objective questions from these pages:${exclusionPromptBlock}
 ${materialBlock}
 
 Return strictly valid JSON:
@@ -929,7 +1003,7 @@ Return strictly valid JSON:
         const parsed = safeParseJSON<{ questions?: any[] }>(res.text);
         return {
           provider: res.provider,
-          items: parseObjectiveBatch(parsed, `obj-ai-b${batchIdx}`, batchCount + 2),
+          items: parseObjectiveBatch(parsed, `obj-s${setNum}-ai-b${batchIdx}`, requestCount + 2),
         };
       })
     );
@@ -939,9 +1013,9 @@ Return strictly valid JSON:
         usedProvider = batch.provider;
       }
       for (const item of batch.items) {
-        const key = item.question.toLowerCase().replace(/[^a-z0-9]/g, '');
-        if (!seenStems.has(key)) {
-          seenStems.add(key);
+        if (!isDuplicateOrNearDuplicate(item.question, excludedNormSet, excludedTokenSets)) {
+          excludedNormSet.add(normalizeStemKey(item.question));
+          excludedTokenSets.push(tokenizeStemWords(item.question));
           collected.push(item);
         }
       }
@@ -953,7 +1027,7 @@ Return strictly valid JSON:
   }
 
   return {
-    questions: buildGroundedObjectiveFallback(substantive, count),
+    questions: buildGroundedObjectiveFallback(substantive, count, excludeList, variationOffset),
     source: 'grounded',
     provider: 'grounded',
   };

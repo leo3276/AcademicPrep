@@ -92,6 +92,7 @@ import {
 import LeoFlashcardStudio from '@/components/LeoFlashcardStudio';
 import { syncPackageToLeoDeck } from '@/lib/leoFlashcardStore';
 import UniversityObjectivesExam from '@/components/UniversityObjectivesExam';
+import { makeObjectivesStorageKey } from '@/lib/universityObjectivesStore';
 
 // ─────────────────────────────────────────────────────────────
 // Lightweight IndexedDB Storage for PDF Binaries
@@ -3162,6 +3163,10 @@ export default function UniversityPortalPage() {
           <UniversityObjectivesExam
             title={standaloneObjectives.title}
             pages={standaloneObjectives.pages}
+            storageKey={makeObjectivesStorageKey(
+              standaloneObjectives.title,
+              standaloneObjectives.pages.length
+            )}
             customApiKey={customApiKey}
             autoStart
             onBack={() => setStandaloneObjectives(null)}
@@ -4504,6 +4509,10 @@ export default function UniversityPortalPage() {
                       .filter(Boolean)
                       .join('\n'),
                 }))}
+                storageKey={makeObjectivesStorageKey(
+                  activePackage.deckTitle,
+                  activePackage.slides.length
+                )}
                 customApiKey={customApiKey}
                 onJumpToSlide={(pageNumber) => {
                   const sIdx = activePackage.slides.findIndex((s) => s.pageNumber === pageNumber);

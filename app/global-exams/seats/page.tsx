@@ -328,7 +328,7 @@ export default function GlobalExamsSeatsPage() {
                 href="/global-exams/packages"
                 className="px-5 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-slate-800 text-xs font-semibold transition"
               >
-                Select a Package
+                Select Subjects
               </Link>
             </div>
           </section>
@@ -342,14 +342,14 @@ export default function GlobalExamsSeatsPage() {
                 You haven&apos;t paid for any Global Exam seats yet.
               </h2>
               <p className="text-xs text-slate-600">
-                Signed in as <strong className="text-slate-900">{student.fullName}</strong> ({student.phoneNumber}). Choose a package to reserve your exam seats.
+                Signed in as <strong className="text-slate-900">{student.fullName}</strong> ({student.phoneNumber}). Choose your subjects to reserve your exam seats.
               </p>
             </div>
             <Link
               href="/global-exams/packages"
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
             >
-              <span>Select a Package</span>
+              <span>Select Subjects</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </section>

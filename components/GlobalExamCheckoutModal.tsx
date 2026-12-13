@@ -287,6 +287,7 @@ export default function GlobalExamCheckoutModal({
           phone: cleanMomo,
           network,
           packageId: selection.packageId,
+          subjectIds: selection.subjectIds,
           singleSubjectId:
             selection.packageId === 'single' ? selection.subjectIds[0] : undefined,
         }),
@@ -434,13 +435,37 @@ export default function GlobalExamCheckoutModal({
         <div className="p-4 sm:p-5 space-y-4">
           {/* Selected Package Summary */}
           {stage !== 'success' && (
-            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-1.5">
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-2">
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="font-medium text-slate-700">{selection.label}</span>
-                <span className="font-semibold text-slate-900 font-mono shrink-0">
-                  GH₵ {selection.amountGhs}.00
-                </span>
+                {selection.discountGhs && selection.discountGhs > 0 ? (
+                  <span className="font-semibold text-slate-900 font-mono shrink-0">
+                    GH₵ {selection.amountGhs}.00
+                  </span>
+                ) : (
+                  <span className="font-semibold text-slate-900 font-mono shrink-0">
+                    GH₵ {selection.amountGhs}.00
+                  </span>
+                )}
               </div>
+
+              {selection.discountGhs && selection.discountGhs > 0 ? (
+                <div className="pt-1.5 border-t border-slate-200/80 space-y-1 text-[11px] font-mono">
+                  <div className="flex items-center justify-between text-slate-500">
+                    <span>Subtotal ({selection.subjectIds.length} subjects)</span>
+                    <span>GH₵ {selection.subtotalGhs}.00</span>
+                  </div>
+                  <div className="flex items-center justify-between text-emerald-700 font-medium">
+                    <span>Bulk Discount (&gt;7 subjects)</span>
+                    <span>-GH₵ {selection.discountGhs}.00</span>
+                  </div>
+                  <div className="flex items-center justify-between text-slate-900 font-semibold pt-0.5 border-t border-slate-200/60">
+                    <span>Total Payable</span>
+                    <span>GH₵ {selection.amountGhs}.00</span>
+                  </div>
+                </div>
+              ) : null}
+
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 Subjects ({subjectNames.length}): {subjectNames.join(', ')}
               </p>
@@ -639,7 +664,10 @@ export default function GlobalExamCheckoutModal({
                     <span>Sending MoMo Prompt...</span>
                   </>
                 ) : (
-                  <span>Pay GH₵ {selection.amountGhs} &amp; Get Seat Number</span>
+                  <span>
+                    Pay GH₵ {selection.amountGhs} &amp; Get{' '}
+                    {selection.subjectIds.length === 1 ? 'Seat Number' : 'Seat Numbers'}
+                  </span>
                 )}
               </button>
             </form>

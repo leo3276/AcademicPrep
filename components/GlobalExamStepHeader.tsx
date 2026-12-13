@@ -10,7 +10,7 @@ interface GlobalExamStepHeaderProps {
 
 const STEPS: Array<{ step: 1 | 2 | 3; label: string; href: string }> = [
   { step: 1, label: 'Prizes & Rules', href: '/global-exams' },
-  { step: 2, label: 'Select Package', href: '/global-exams/packages' },
+  { step: 2, label: 'Select Subjects', href: '/global-exams/packages' },
   { step: 3, label: 'Your Paid Seats', href: '/global-exams/seats' },
 ];
 

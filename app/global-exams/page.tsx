@@ -204,7 +204,11 @@ export default function GlobalExamsPage() {
               >
                 <div className="aspect-[4/3] bg-slate-100 overflow-hidden border-b border-slate-100">
                   <img
-                    src={prize.image}
+                    src={
+                      prize.image.startsWith('/global-exams/prize-') && !prize.image.includes('?')
+                        ? `${prize.image}?v=2`
+                        : prize.image
+                    }
                     alt={prize.title}
                     className="w-full h-full object-cover"
                   />

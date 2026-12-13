@@ -14,6 +14,7 @@ import {
   GlobalExamSettings,
   normalizeGlobalExamSettings,
   resolveGlobalExamSelection,
+  resolveGlobalExamSubjectsSelection,
 } from './globalExamsConfig';
 
 export type GlobalExamRegistrationStatus = 'pending' | 'paid' | 'failed' | 'expired';
@@ -375,6 +376,17 @@ export async function createPendingGlobalExamRegistration(params: {
   const cleanPhone = normalizePhone(params.studentPhone);
   const existingPhoneSeats = seatsByPhone.get(cleanPhone) || {};
 
+  const alreadyOwnedIds = params.subjectIds.filter((id) => Boolean(existingPhoneSeats[id]));
+  if (alreadyOwnedIds.length > 0) {
+    const ownedNames = alreadyOwnedIds
+      .map((id) => GLOBAL_EXAM_SUBJECTS.find((s) => s.id === id)?.name || id)
+      .join(', ');
+    return {
+      success: false,
+      error: `You already have a confirmed seat for: ${ownedNames}. Uncheck already-registered subjects before paying.`,
+    };
+  }
+
   const remainingSubjects = params.subjectIds.filter((id) => !existingPhoneSeats[id]);
   if (remainingSubjects.length === 0) {
     return {
@@ -549,6 +561,7 @@ export async function getAdminGlobalExamDashboard(): Promise<AdminGlobalExamDash
     core: { count: 0, revenueGhs: 0 },
     electives: { count: 0, revenueGhs: 0 },
     all: { count: 0, revenueGhs: 0 },
+    custom: { count: 0, revenueGhs: 0 },
   };
 
   let totalPaidRegistrations = 0;
@@ -654,22 +667,22 @@ export async function adminManualGrantGlobalExam(params: {
   let subjectIds: string[] = [];
   let packageLabel = '';
   let defaultAmountGhs = 0;
+  let resolvedPackageId: GlobalExamPackageId = params.packageId || 'single';
 
   if (Array.isArray(params.customSubjectIds) && params.customSubjectIds.length > 0) {
-    subjectIds = Array.from(
-      new Set(
-        params.customSubjectIds
-          .map((id) => String(id || '').trim().toLowerCase())
-          .filter((id) => validSet.has(id))
-      )
-    );
-    packageLabel = `Admin Custom (${subjectIds.length} ${subjectIds.length === 1 ? 'Subject' : 'Subjects'})`;
-    defaultAmountGhs =
-      subjectIds.length === ALL_SUBJECT_IDS.length
-        ? settings.pricesGhs.all
-        : subjectIds.length === 1
-        ? settings.pricesGhs.single
-        : Math.round(subjectIds.length * settings.pricesGhs.single);
+    const resolvedCustom = resolveGlobalExamSubjectsSelection(params.customSubjectIds, settings);
+    if (!resolvedCustom) {
+      return { success: false, error: 'Please select at least one valid subject.' };
+    }
+    subjectIds = resolvedCustom.subjectIds;
+    packageLabel = `Admin Custom (${resolvedCustom.label})`;
+    defaultAmountGhs = resolvedCustom.amountGhs;
+    resolvedPackageId =
+      subjectIds.length === 1
+        ? 'single'
+        : subjectIds.length === ALL_SUBJECT_IDS.length
+        ? 'all'
+        : 'custom';
   } else {
     const resolved = resolveGlobalExamSelection(
       params.packageId,
@@ -682,6 +695,7 @@ export async function adminManualGrantGlobalExam(params: {
     subjectIds = resolved.subjectIds;
     packageLabel = resolved.label;
     defaultAmountGhs = resolved.amountGhs;
+    resolvedPackageId = resolved.packageId;
   }
 
   if (subjectIds.length === 0) {
@@ -725,7 +739,7 @@ export async function adminManualGrantGlobalExam(params: {
     userId: `admin-grant-${cleanPhone}`,
     studentPhone: cleanPhone,
     studentName: String(params.studentName || '').trim() || 'Candidate',
-    packageId: params.packageId || 'single',
+    packageId: resolvedPackageId,
     packageLabel: params.note ? `${packageLabel} • ${params.note.trim()}` : `${packageLabel} (Admin)`,
     amountPesewas: Math.round(finalGhs * 100),
     network: 'mtn',

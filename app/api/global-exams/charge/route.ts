@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
-import { resolveGlobalExamSelection } from '@/lib/globalExamsConfig';
+import {
+  resolveGlobalExamSelection,
+  resolveGlobalExamSubjectsSelection,
+} from '@/lib/globalExamsConfig';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
 import { normalizeClientNetwork, toPaystackProvider } from '@/lib/paymentsStore';
 import {
@@ -32,6 +35,9 @@ export async function POST(req: NextRequest) {
     const packageId = typeof body?.packageId === 'string' ? body.packageId : '';
     const singleSubjectId =
       typeof body?.singleSubjectId === 'string' ? body.singleSubjectId : undefined;
+    const rawSubjectIds = Array.isArray(body?.subjectIds)
+      ? body.subjectIds.filter((id: unknown): id is string => typeof id === 'string')
+      : null;
 
     if (!/^0[235]\d{8}$/.test(cleanMomoPhone)) {
       return NextResponse.json(
@@ -64,14 +70,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const selection = resolveGlobalExamSelection(
-      packageId,
-      singleSubjectId,
-      manifest.settings?.pricesGhs
-    );
+    const selection =
+      rawSubjectIds && rawSubjectIds.length > 0
+        ? resolveGlobalExamSubjectsSelection(rawSubjectIds, manifest.settings)
+        : resolveGlobalExamSelection(packageId, singleSubjectId, manifest.settings?.pricesGhs);
     if (!selection) {
       return NextResponse.json(
-        { success: false, message: 'Please select a valid exam package and subject.' },
+        { success: false, message: 'Please select at least one valid subject.' },
         { status: 400 }
       );
     }
@@ -133,6 +138,8 @@ export async function POST(req: NextRequest) {
           package_id: selection.packageId,
           package_label: selection.label,
           subject_ids: selection.subjectIds.join(','),
+          subject_count: selection.subjectIds.length,
+          discount_ghs: selection.discountGhs || 0,
           custom_fields: [
             {
               display_name: 'Student Name',

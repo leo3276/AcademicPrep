@@ -9,6 +9,8 @@ interface ObjectivesRequestBody {
   title?: string;
   pages?: Array<{ pageNumber?: number; text?: string }>;
   questionCount?: number;
+  excludeQuestions?: string[];
+  setNumber?: number;
 }
 
 export async function POST(req: NextRequest) {
@@ -46,6 +48,14 @@ export async function POST(req: NextRequest) {
         : 'Uploaded Course Material';
 
     const questionCount = Number(body.questionCount) || 20;
+    const setNumber = Math.max(1, Math.round(Number(body.setNumber) || 1));
+    const excludeQuestions = Array.isArray(body.excludeQuestions)
+      ? body.excludeQuestions
+          .filter((q): q is string => typeof q === 'string' && q.trim().length > 0)
+          .map((q) => q.trim().slice(0, 200))
+          .slice(0, 80)
+      : [];
+
     const headerApiKey = req.headers.get('x-gemini-api-key') || '';
     const geminiApiKey = process.env.GEMINI_API_KEY || headerApiKey;
 
@@ -53,6 +63,8 @@ export async function POST(req: NextRequest) {
       title,
       pages,
       questionCount,
+      excludeQuestions,
+      setNumber,
       apiKey: geminiApiKey,
     });
 

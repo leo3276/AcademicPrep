@@ -9,10 +9,19 @@ import {
   ChevronRight,
   Clock,
   Loader2,
+  Plus,
   RotateCcw,
   X,
 } from 'lucide-react';
 import type { UniversityObjectiveQuestion } from '@/lib/aiExplainerService';
+import {
+  MaterialObjectivesRecord,
+  SavedObjectiveSet,
+  getExcludedQuestionStems,
+  loadMaterialObjectives,
+  makeObjectivesStorageKey,
+  saveMaterialObjectives,
+} from '@/lib/universityObjectivesStore';
 
 export interface ObjectivePageInput {
   pageNumber: number;
@@ -22,6 +31,7 @@ export interface ObjectivePageInput {
 interface UniversityObjectivesExamProps {
   title: string;
   pages: ObjectivePageInput[];
+  storageKey?: string;
   customApiKey?: string;
   autoStart?: boolean;
   onBack?: () => void;
@@ -54,14 +64,26 @@ function formatTimerClock(totalSeconds: number): string {
 export default function UniversityObjectivesExam({
   title,
   pages,
+  storageKey,
   customApiKey,
   autoStart = false,
   onBack,
   onJumpToSlide,
 }: UniversityObjectivesExamProps) {
+  const resolvedStorageKey = useMemo(
+    () => storageKey || makeObjectivesStorageKey(title, pages.length),
+    [storageKey, title, pages.length]
+  );
+
+  const [hydrated, setHydrated] = useState(false);
+  const [savedSets, setSavedSets] = useState<SavedObjectiveSet[]>([]);
+  const [nextSetNumber, setNextSetNumber] = useState<number>(1);
+  const [currentSetNumber, setCurrentSetNumber] = useState<number>(1);
+  const [activeSavedSetId, setActiveSavedSetId] = useState<string | undefined>(undefined);
+
   const [questionCount, setQuestionCount] = useState<number>(20);
   const [timeLimitMins, setTimeLimitMins] = useState<number>(20);
-  const [stage, setStage] = useState<ExamStage>(autoStart ? 'loading' : 'setup');
+  const [stage, setStage] = useState<ExamStage>('setup');
   const [errorMsg, setErrorMsg] = useState<string>('');
 
   const [questions, setQuestions] = useState<UniversityObjectiveQuestion[]>([]);
@@ -75,10 +97,16 @@ export default function UniversityObjectivesExam({
   const autoStartedRef = useRef(false);
 
   const startAssessment = useCallback(
-    async (countOverride?: number, minsOverride?: number) => {
+    async (countOverride?: number, minsOverride?: number, forcedSetNum?: number) => {
       const targetCount = countOverride ?? questionCount;
       const targetMins = minsOverride ?? timeLimitMins;
 
+      const latestRecord = loadMaterialObjectives(resolvedStorageKey, title);
+      const excludeQuestions = getExcludedQuestionStems(latestRecord, 80);
+      const assignedSetNum = forcedSetNum ?? latestRecord.nextSetNumber;
+
+      setCurrentSetNumber(assignedSetNum);
+      setActiveSavedSetId(undefined);
       setStage('loading');
       setErrorMsg('');
       setConfirmSubmitOpen(false);
@@ -94,6 +122,8 @@ export default function UniversityObjectivesExam({
             title,
             pages,
             questionCount: targetCount,
+            excludeQuestions,
+            setNumber: assignedSetNum,
           }),
         });
 
@@ -107,54 +137,266 @@ export default function UniversityObjectivesExam({
         }
 
         const totalSecs = targetMins * 60;
-        setQuestions(data.questions);
+        const freshQuestions: UniversityObjectiveQuestion[] = data.questions;
+        setQuestions(freshQuestions);
         setAnswers({});
         setCurrentIdx(0);
         setReviewFilter('all');
         setSecondsLeft(totalSecs);
         setElapsedSeconds(0);
         setStage('active');
+
+        const updatedRecord: MaterialObjectivesRecord = {
+          ...latestRecord,
+          title,
+          activeSession: {
+            setNumber: assignedSetNum,
+            stage: 'active',
+            questionCount: targetCount,
+            timeLimitMins: targetMins,
+            questions: freshQuestions,
+            answers: {},
+            currentIdx: 0,
+            secondsLeft: totalSecs,
+            elapsedSeconds: 0,
+            reviewFilter: 'all',
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        saveMaterialObjectives(updatedRecord);
       } catch {
         setErrorMsg('Network error while generating questions. Please try again.');
         setStage('error');
       }
     },
-    [title, pages, customApiKey, questionCount, timeLimitMins]
+    [resolvedStorageKey, title, pages, customApiKey, questionCount, timeLimitMins]
   );
 
+  // Hydrate saved sets & active/graded state on mount (zero reset when jumping to slides & back)
   useEffect(() => {
-    if (autoStart && !autoStartedRef.current) {
-      autoStartedRef.current = true;
-      startAssessment(questionCount, timeLimitMins);
-    }
-  }, [autoStart, startAssessment, questionCount, timeLimitMins]);
+    const record = loadMaterialObjectives(resolvedStorageKey, title);
+    setSavedSets(record.savedSets);
+    setNextSetNumber(record.nextSetNumber);
 
-  // Live exam countdown timer
+    if (record.activeSession && record.activeSession.questions.length > 0) {
+      const s = record.activeSession;
+      setCurrentSetNumber(s.setNumber || 1);
+      setActiveSavedSetId(s.savedSetId);
+      setQuestionCount(s.questionCount || s.questions.length);
+      setTimeLimitMins(s.timeLimitMins || 20);
+      setQuestions(s.questions);
+      setAnswers(s.answers || {});
+      setCurrentIdx(Math.min(Math.max(0, s.currentIdx || 0), s.questions.length - 1));
+      setSecondsLeft(typeof s.secondsLeft === 'number' ? s.secondsLeft : 0);
+      setElapsedSeconds(typeof s.elapsedSeconds === 'number' ? s.elapsedSeconds : 0);
+      setReviewFilter(s.reviewFilter === 'missed' ? 'missed' : 'all');
+      setStage(s.stage === 'graded' ? 'graded' : 'active');
+      autoStartedRef.current = true;
+    } else if (autoStart && record.savedSets.length > 0) {
+      const latest = record.savedSets[0];
+      setCurrentSetNumber(latest.setNumber);
+      setActiveSavedSetId(latest.id);
+      setQuestionCount(latest.questionCount);
+      setTimeLimitMins(latest.timeLimitMins);
+      setQuestions(latest.questions);
+      setAnswers(latest.answers || {});
+      setCurrentIdx(0);
+      setSecondsLeft(0);
+      setElapsedSeconds(latest.elapsedSeconds || 0);
+      setReviewFilter('all');
+      setStage('graded');
+      autoStartedRef.current = true;
+    } else if (autoStart && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      setHydrated(true);
+      startAssessment(20, 20, record.nextSetNumber);
+      return;
+    }
+
+    setHydrated(true);
+  }, [resolvedStorageKey, title, autoStart, startAssessment]);
+
+  const completeAndSaveAssessment = useCallback(
+    (
+      finalAnswers: Record<number, number>,
+      finalElapsed: number,
+      targetQuestions: UniversityObjectiveQuestion[],
+      setNum: number,
+      existingSetId?: string,
+      qCount?: number,
+      tLimit?: number
+    ) => {
+      const total = targetQuestions.length;
+      const correct = targetQuestions.reduce(
+        (acc, q, idx) => acc + (finalAnswers[idx] === q.correctOptionIndex ? 1 : 0),
+        0
+      );
+      const pct = total > 0 ? Math.round((correct / total) * 100) : 0;
+      const grade = getLegonLetterGrade(pct);
+      const nowIso = new Date().toISOString();
+
+      const record = loadMaterialObjectives(resolvedStorageKey, title);
+      let resolvedSetId = existingSetId;
+      let nextSavedSets = [...record.savedSets];
+      let nextNum = record.nextSetNumber;
+
+      if (resolvedSetId) {
+        const idx = nextSavedSets.findIndex((s) => s.id === resolvedSetId);
+        if (idx !== -1) {
+          nextSavedSets[idx] = {
+            ...nextSavedSets[idx],
+            completedAt: nowIso,
+            elapsedSeconds: finalElapsed,
+            scoreCorrect: correct,
+            scoreTotal: total,
+            scorePct: pct,
+            grade,
+            answers: { ...finalAnswers },
+          };
+        }
+      } else {
+        resolvedSetId = `objset-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        const newEntry: SavedObjectiveSet = {
+          id: resolvedSetId,
+          setNumber: setNum,
+          createdAt: nowIso,
+          completedAt: nowIso,
+          questionCount: qCount || total,
+          timeLimitMins: tLimit || Math.max(10, total),
+          elapsedSeconds: finalElapsed,
+          scoreCorrect: correct,
+          scoreTotal: total,
+          scorePct: pct,
+          grade,
+          questions: targetQuestions,
+          answers: { ...finalAnswers },
+        };
+        nextSavedSets = [newEntry, ...nextSavedSets].slice(0, 20);
+        nextNum = Math.max(record.nextSetNumber, setNum + 1);
+      }
+
+      const updatedRecord: MaterialObjectivesRecord = {
+        ...record,
+        title,
+        nextSetNumber: nextNum,
+        savedSets: nextSavedSets,
+        activeSession: {
+          setNumber: setNum,
+          stage: 'graded',
+          savedSetId: resolvedSetId,
+          questionCount: qCount || total,
+          timeLimitMins: tLimit || 20,
+          questions: targetQuestions,
+          answers: { ...finalAnswers },
+          currentIdx: 0,
+          secondsLeft: 0,
+          elapsedSeconds: finalElapsed,
+          reviewFilter: 'all',
+          updatedAt: nowIso,
+        },
+      };
+
+      saveMaterialObjectives(updatedRecord);
+      setSavedSets(nextSavedSets);
+      setNextSetNumber(nextNum);
+      setActiveSavedSetId(resolvedSetId);
+      setConfirmSubmitOpen(false);
+      setReviewFilter('all');
+      setStage('graded');
+    },
+    [resolvedStorageKey, title]
+  );
+
+  // Sync in-progress or graded review session continuously so slide jumps never lose progress
+  useEffect(() => {
+    if (!hydrated) return;
+    if ((stage !== 'active' && stage !== 'graded') || questions.length === 0) return;
+
+    const record = loadMaterialObjectives(resolvedStorageKey, title);
+    saveMaterialObjectives({
+      ...record,
+      title,
+      activeSession: {
+        setNumber: currentSetNumber,
+        stage,
+        savedSetId: activeSavedSetId,
+        questionCount,
+        timeLimitMins,
+        questions,
+        answers,
+        currentIdx,
+        secondsLeft,
+        elapsedSeconds,
+        reviewFilter,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  }, [
+    hydrated,
+    resolvedStorageKey,
+    title,
+    stage,
+    currentSetNumber,
+    activeSavedSetId,
+    questionCount,
+    timeLimitMins,
+    questions,
+    answers,
+    currentIdx,
+    secondsLeft,
+    elapsedSeconds,
+    reviewFilter,
+  ]);
+
+  // Live exam countdown timer (ticks smoothly without recreating interval each second)
   useEffect(() => {
     if (stage !== 'active') return;
 
     const tick = setInterval(() => {
       setElapsedSeconds((prev) => prev + 1);
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          clearInterval(tick);
-          setConfirmSubmitOpen(false);
-          setStage('graded');
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => Math.max(0, prev - 1));
     }, 1000);
 
     return () => clearInterval(tick);
   }, [stage]);
+
+  // Auto-submit cleanly when countdown reaches 00:00
+  useEffect(() => {
+    if (stage === 'active' && hydrated && secondsLeft === 0 && questions.length > 0) {
+      completeAndSaveAssessment(
+        answers,
+        elapsedSeconds,
+        questions,
+        currentSetNumber,
+        activeSavedSetId,
+        questionCount,
+        timeLimitMins
+      );
+    }
+  }, [
+    stage,
+    hydrated,
+    secondsLeft,
+    answers,
+    elapsedSeconds,
+    questions,
+    currentSetNumber,
+    activeSavedSetId,
+    questionCount,
+    timeLimitMins,
+    completeAndSaveAssessment,
+  ]);
 
   // Keyboard shortcuts during active exam (1-4 or A-D to pick option, Left/Right arrows)
   useEffect(() => {
     if (stage !== 'active' || questions.length === 0) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
         return;
       }
       const key = e.key.toLowerCase();
@@ -197,6 +439,40 @@ export default function UniversityObjectivesExam({
       setConfirmSubmitOpen(true);
       return;
     }
+    completeAndSaveAssessment(
+      answers,
+      elapsedSeconds,
+      questions,
+      currentSetNumber,
+      activeSavedSetId,
+      questionCount,
+      timeLimitMins
+    );
+  };
+
+  const handleConfirmSubmit = () => {
+    completeAndSaveAssessment(
+      answers,
+      elapsedSeconds,
+      questions,
+      currentSetNumber,
+      activeSavedSetId,
+      questionCount,
+      timeLimitMins
+    );
+  };
+
+  const handleOpenSavedSet = (saved: SavedObjectiveSet) => {
+    setCurrentSetNumber(saved.setNumber);
+    setActiveSavedSetId(saved.id);
+    setQuestionCount(saved.questionCount);
+    setTimeLimitMins(saved.timeLimitMins);
+    setQuestions(saved.questions);
+    setAnswers(saved.answers || {});
+    setCurrentIdx(0);
+    setSecondsLeft(0);
+    setElapsedSeconds(saved.elapsedSeconds || 0);
+    setReviewFilter('all');
     setConfirmSubmitOpen(false);
     setStage('graded');
   };
@@ -211,10 +487,52 @@ export default function UniversityObjectivesExam({
     setStage('active');
   };
 
+  const renderSavedSetsBar = () => {
+    if (savedSets.length === 0) return null;
+    const chronological = [...savedSets].sort((a, b) => a.setNumber - b.setNumber);
+    return (
+      <div className="bg-white border border-slate-200 rounded-xl px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-[11px] font-semibold text-slate-500 mr-1">
+            Saved Sets:
+          </span>
+          {chronological.map((s) => {
+            const isSelected = stage === 'graded' && activeSavedSetId === s.id;
+            return (
+              <button
+                key={s.id}
+                type="button"
+                onClick={() => handleOpenSavedSet(s)}
+                className={`px-2.5 py-1 rounded-lg border font-mono text-[11px] transition cursor-pointer ${
+                  isSelected
+                    ? 'bg-slate-900 border-slate-900 text-white font-semibold'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-300'
+                }`}
+              >
+                Set {s.setNumber} &bull; {s.scoreCorrect}/{s.scoreTotal} ({s.grade})
+              </button>
+            );
+          })}
+        </div>
+
+        {stage !== 'loading' && stage !== 'active' && (
+          <button
+            type="button"
+            onClick={() => startAssessment(questionCount, timeLimitMins, nextSetNumber)}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold transition cursor-pointer shrink-0"
+          >
+            <Plus className="w-3 h-3" />
+            <span>New Set</span>
+          </button>
+        )}
+      </div>
+    );
+  };
+
   // 1. SETUP VIEW
   if (stage === 'setup') {
     return (
-      <div className="max-w-xl mx-auto space-y-4">
+      <div className="max-w-2xl mx-auto space-y-4">
         {onBack && (
           <button
             type="button"
@@ -226,13 +544,20 @@ export default function UniversityObjectivesExam({
           </button>
         )}
 
+        {renderSavedSetsBar()}
+
         <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-5">
           <div className="space-y-1">
             <h2 className="text-base sm:text-lg font-semibold text-slate-900">
-              Objectives Assessment
+              {savedSets.length > 0
+                ? `Start Set ${nextSetNumber} — Objectives Assessment`
+                : 'Objectives Assessment'}
             </h2>
             <p className="text-xs text-slate-500">
               {title} &bull; {pages.length} {pages.length === 1 ? 'page' : 'pages'} loaded
+              {savedSets.length > 0
+                ? ' • New questions avoid repeating your saved sets.'
+                : ''}
             </p>
           </div>
 
@@ -272,10 +597,10 @@ export default function UniversityObjectivesExam({
 
           <button
             type="button"
-            onClick={() => startAssessment(questionCount, timeLimitMins)}
+            onClick={() => startAssessment(questionCount, timeLimitMins, nextSetNumber)}
             className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs sm:text-sm font-semibold transition cursor-pointer"
           >
-            Start Objectives
+            {savedSets.length > 0 ? `Start Set ${nextSetNumber}` : 'Start Objectives'}
           </button>
         </div>
       </div>
@@ -289,7 +614,7 @@ export default function UniversityObjectivesExam({
         <div className="bg-white border border-slate-200 rounded-2xl p-8 sm:p-10 text-center space-y-3">
           <Loader2 className="w-6 h-6 text-slate-700 animate-spin mx-auto" />
           <div className="text-sm font-semibold text-slate-900">
-            Preparing your objective questions...
+            Preparing Set {currentSetNumber} objective questions...
           </div>
           <p className="text-xs text-slate-500">
             Generating {questionCount} four-option questions from {title}.
@@ -302,7 +627,8 @@ export default function UniversityObjectivesExam({
   // 3. ERROR VIEW
   if (stage === 'error') {
     return (
-      <div className="max-w-xl mx-auto">
+      <div className="max-w-xl mx-auto space-y-4">
+        {renderSavedSetsBar()}
         <div className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-8 space-y-4">
           <div className="flex items-start gap-2.5 text-xs text-rose-700">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
@@ -320,7 +646,7 @@ export default function UniversityObjectivesExam({
             )}
             <button
               type="button"
-              onClick={() => startAssessment(questionCount, timeLimitMins)}
+              onClick={() => startAssessment(questionCount, timeLimitMins, currentSetNumber)}
               className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition cursor-pointer"
             >
               Try Again
@@ -354,7 +680,7 @@ export default function UniversityObjectivesExam({
         <div className="bg-white border border-slate-200 rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="text-xs sm:text-sm font-semibold text-slate-900 truncate">
-              {title}
+              {title} &bull; Set {currentSetNumber}
             </div>
             <div className="text-[11px] font-mono text-slate-500 mt-0.5">
               Question {currentIdx + 1} of {questions.length} &bull; {answeredCount} answered
@@ -399,10 +725,7 @@ export default function UniversityObjectivesExam({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setConfirmSubmitOpen(false);
-                  setStage('graded');
-                }}
+                onClick={handleConfirmSubmit}
                 className="px-3.5 py-1.5 rounded-lg bg-slate-900 text-white font-semibold cursor-pointer"
               >
                 Confirm Submit
@@ -548,7 +871,7 @@ export default function UniversityObjectivesExam({
   const timeTakenSecs = elapsedSeconds % 60;
 
   return (
-    <div className="max-w-3xl mx-auto space-y-5">
+    <div className="max-w-3xl mx-auto space-y-4">
       {onBack && (
         <button
           type="button"
@@ -559,6 +882,8 @@ export default function UniversityObjectivesExam({
           <span>Upload a different file</span>
         </button>
       )}
+
+      {renderSavedSetsBar()}
 
       {/* Score Summary Card */}
       <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-6 space-y-4">
@@ -574,10 +899,10 @@ export default function UniversityObjectivesExam({
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold text-slate-900">
-                Score: {scoreStats.correct} / {scoreStats.total} ({scoreStats.pct}%)
+                Set {currentSetNumber} — Score: {scoreStats.correct} / {scoreStats.total} ({scoreStats.pct}%)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                {title} &bull; Time taken: {timeTakenMins}m {String(timeTakenSecs).padStart(2, '0')}s
+                {title} &bull; Time taken: {timeTakenMins}m {String(timeTakenSecs).padStart(2, '0')}s &bull; Saved automatically
               </p>
             </div>
           </div>
@@ -589,7 +914,7 @@ export default function UniversityObjectivesExam({
               className="px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-slate-800 text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              <span>Retake</span>
+              <span>Retake Set {currentSetNumber}</span>
             </button>
 
             <select
@@ -610,10 +935,11 @@ export default function UniversityObjectivesExam({
 
             <button
               type="button"
-              onClick={() => startAssessment(questionCount, timeLimitMins)}
-              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition cursor-pointer"
+              onClick={() => startAssessment(questionCount, timeLimitMins, nextSetNumber)}
+              className="px-4 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition inline-flex items-center gap-1.5 cursor-pointer"
             >
-              New Questions
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Set (Set {nextSetNumber})</span>
             </button>
           </div>
         </div>

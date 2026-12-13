@@ -47,7 +47,7 @@ export const GLOBAL_EXAM_SUBJECTS: GlobalExamSubject[] = [
   { id: 'rme', name: 'Religious & Moral Education', code: 'RME', category: 'elective' },
   { id: 'career-tech', name: 'Career Technology', code: 'CTEC', category: 'elective' },
   { id: 'french', name: 'French Language', code: 'FRE', category: 'elective' },
-  { id: 'twi', name: 'Akuapem Twi', code: 'TWI', category: 'elective' },
+  { id: 'creative-art', name: 'Creative Art and Design', code: 'CAD', category: 'elective' },
 ];
 
 export const CORE_SUBJECT_IDS = GLOBAL_EXAM_SUBJECTS.filter((s) => s.category === 'core').map(
@@ -58,7 +58,7 @@ export const ELECTIVE_SUBJECT_IDS = GLOBAL_EXAM_SUBJECTS.filter(
 ).map((s) => s.id);
 export const ALL_SUBJECT_IDS = GLOBAL_EXAM_SUBJECTS.map((s) => s.id);
 
-export type GlobalExamPackageId = 'single' | 'core' | 'electives' | 'all';
+export type GlobalExamPackageId = 'single' | 'core' | 'electives' | 'all' | 'custom';
 
 export interface GlobalExamPackageInfo {
   id: GlobalExamPackageId;
@@ -91,7 +91,7 @@ export const GLOBAL_EXAM_PACKAGES: Record<GlobalExamPackageId, GlobalExamPackage
   electives: {
     id: 'electives',
     title: 'All Elective Subjects',
-    subtitle: 'Computing, RME, Career Tech, French & Akuapem Twi',
+    subtitle: 'Computing, RME, Career Tech, French & Creative Art and Design',
     amountGhs: 35,
     amountPesewas: 3500,
     subjectIds: ELECTIVE_SUBJECT_IDS,
@@ -106,6 +106,15 @@ export const GLOBAL_EXAM_PACKAGES: Record<GlobalExamPackageId, GlobalExamPackage
     subjectIds: ALL_SUBJECT_IDS,
     savingsNote: 'Save GH₵ 30',
   },
+  custom: {
+    id: 'custom',
+    title: 'Selected Subjects',
+    subtitle: 'Pick any combination of JHS subjects (GH₵ 10 each)',
+    amountGhs: 10,
+    amountPesewas: 1000,
+    subjectIds: [],
+    savingsNote: 'GH₵ 10 off for >7 subjects',
+  },
 };
 
 export interface ResolvedGlobalExamSelection {
@@ -113,6 +122,8 @@ export interface ResolvedGlobalExamSelection {
   label: string;
   amountGhs: number;
   amountPesewas: number;
+  subtotalGhs?: number;
+  discountGhs?: number;
   subjectIds: string[];
 }
 
@@ -144,19 +155,95 @@ export function resolveGlobalExamSelection(
     };
   }
 
-  const pkg = GLOBAL_EXAM_PACKAGES[cleanPkg];
+  const legacyPkg = cleanPkg as 'core' | 'electives' | 'all';
+  const pkg = GLOBAL_EXAM_PACKAGES[legacyPkg];
   const priceMap: Record<'core' | 'electives' | 'all', number> = {
     core: corePrice,
     electives: electivesPrice,
     all: allPrice,
   };
-  const resolvedGhs = priceMap[cleanPkg];
+  const resolvedGhs = priceMap[legacyPkg];
   return {
     packageId: pkg.id,
     label: pkg.title,
     amountGhs: resolvedGhs,
     amountPesewas: Math.round(resolvedGhs * 100),
     subjectIds: [...pkg.subjectIds],
+  };
+}
+
+export function resolveGlobalExamSubjectsSelection(
+  subjectIds: string[],
+  settings?: Partial<GlobalExamSettings>
+): ResolvedGlobalExamSelection | null {
+  const validSet = new Set(ALL_SUBJECT_IDS);
+  const requestedSet = new Set(
+    (Array.isArray(subjectIds) ? subjectIds : [])
+      .map((id) => String(id || '').trim().toLowerCase())
+      .filter((id) => validSet.has(id))
+  );
+
+  // Preserve canonical GLOBAL_EXAM_SUBJECTS order
+  const cleanIds = GLOBAL_EXAM_SUBJECTS.map((s) => s.id).filter((id) => requestedSet.has(id));
+  if (cleanIds.length === 0) {
+    return null;
+  }
+
+  const pricePerSubject =
+    Number(settings?.pricesGhs?.single) > 0
+      ? Math.round(Number(settings?.pricesGhs?.single))
+      : DEFAULT_GLOBAL_EXAM_PRICES.single;
+
+  const rawMin = Number(settings?.bulkDiscountMinSubjects);
+  const minSubjectsForDiscount =
+    Number.isInteger(rawMin) && rawMin >= 2 && rawMin <= ALL_SUBJECT_IDS.length
+      ? rawMin
+      : DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountMinSubjects;
+
+  const rawDiscount = Number(settings?.bulkDiscountGhs);
+  const discountRate =
+    Number.isFinite(rawDiscount) && rawDiscount >= 0 && rawDiscount <= 500
+      ? Math.round(rawDiscount)
+      : DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountGhs;
+
+  const subtotalGhs = cleanIds.length * pricePerSubject;
+  const discountGhs =
+    cleanIds.length >= minSubjectsForDiscount
+      ? Math.min(discountRate, Math.max(0, subtotalGhs - 1))
+      : 0;
+  const amountGhs = Math.max(1, subtotalGhs - discountGhs);
+  const amountPesewas = Math.round(amountGhs * 100);
+
+  let packageId: GlobalExamPackageId = 'custom';
+  let label = '';
+
+  if (cleanIds.length === 1) {
+    const subjectName =
+      GLOBAL_EXAM_SUBJECTS.find((s) => s.id === cleanIds[0])?.name || cleanIds[0];
+    packageId = 'single';
+    label = `Single Subject — ${subjectName}`;
+  } else if (cleanIds.length === ALL_SUBJECT_IDS.length) {
+    packageId = 'all';
+    label =
+      discountGhs > 0
+        ? `All ${ALL_SUBJECT_IDS.length} JHS Subjects (GH₵ ${discountGhs} Discount)`
+        : `All ${ALL_SUBJECT_IDS.length} JHS Subjects`;
+  } else {
+    packageId = 'custom';
+    label =
+      discountGhs > 0
+        ? `${cleanIds.length} Subjects (GH₵ ${discountGhs} Discount)`
+        : `${cleanIds.length} Subjects`;
+  }
+
+  return {
+    packageId,
+    label,
+    amountGhs,
+    amountPesewas,
+    subtotalGhs,
+    discountGhs,
+    subjectIds: cleanIds,
   };
 }
 
@@ -214,6 +301,8 @@ export interface GlobalExamSettings {
   durationMinutes: number;
   announcementNote: string;
   pricesGhs: GlobalExamPricesGhs;
+  bulkDiscountMinSubjects: number;
+  bulkDiscountGhs: number;
   disabledSubjectIds: string[];
   prizes: GlobalExamPrizeTier[];
 }
@@ -233,6 +322,8 @@ export const DEFAULT_GLOBAL_EXAM_SETTINGS: GlobalExamSettings = {
   durationMinutes: 90,
   announcementNote: '',
   pricesGhs: { ...DEFAULT_GLOBAL_EXAM_PRICES },
+  bulkDiscountMinSubjects: 8,
+  bulkDiscountGhs: 10,
   disabledSubjectIds: [],
   prizes: GLOBAL_EXAM_PRIZES.map((p) => ({ ...p })),
 };
@@ -299,6 +390,18 @@ export function normalizeGlobalExamSettings(
         })
       : DEFAULT_GLOBAL_EXAM_SETTINGS.prizes.map((tier) => ({ ...tier }));
 
+  const rawBulkMin = Number(src.bulkDiscountMinSubjects);
+  const bulkDiscountMinSubjects =
+    Number.isInteger(rawBulkMin) && rawBulkMin >= 2 && rawBulkMin <= 9
+      ? rawBulkMin
+      : DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountMinSubjects;
+
+  const rawBulkDiscount = Number(src.bulkDiscountGhs);
+  const bulkDiscountGhs =
+    Number.isFinite(rawBulkDiscount) && rawBulkDiscount >= 0 && rawBulkDiscount <= 500
+      ? Math.round(rawBulkDiscount)
+      : DEFAULT_GLOBAL_EXAM_SETTINGS.bulkDiscountGhs;
+
   return {
     registrationOpen:
       typeof src.registrationOpen === 'boolean'
@@ -316,6 +419,8 @@ export function normalizeGlobalExamSettings(
       electives: normPrice(p.electives, DEFAULT_GLOBAL_EXAM_PRICES.electives),
       all: normPrice(p.all, DEFAULT_GLOBAL_EXAM_PRICES.all),
     },
+    bulkDiscountMinSubjects,
+    bulkDiscountGhs,
     disabledSubjectIds,
     prizes,
   };
