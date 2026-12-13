@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import { getSessionToken } from '@/lib/apiClient';
+import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import { EducationLevel } from '@/lib/types';
 import {
   GLOBAL_EXAM_SEAT_CAPACITY,
@@ -167,7 +168,12 @@ export default function GlobalExamCheckoutModal({
         } else if (data.status === 'failed' || data.status === 'expired') {
           clearInterval(poller);
           clearInterval(timer);
-          setError(data.failureReason || 'Mobile Money payment was not completed.');
+          setError(
+            formatMomoErrorMessage(
+              data.failureReason,
+              'Mobile Money payment was not completed.'
+            )
+          );
           setStage('failed');
         }
       } catch {
@@ -303,7 +309,12 @@ export default function GlobalExamCheckoutModal({
 
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setError(data?.message || 'Could not initiate Mobile Money prompt. Please try again.');
+        setError(
+          formatMomoErrorMessage(
+            data?.message,
+            'Could not initiate Mobile Money prompt. Please try again.'
+          )
+        );
         return;
       }
 
@@ -368,7 +379,12 @@ export default function GlobalExamCheckoutModal({
 
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setError(data?.message || 'Invalid OTP. Please check and try again.');
+        setError(
+          formatMomoErrorMessage(
+            data?.message,
+            'Invalid OTP. Please check and try again.'
+          )
+        );
         return;
       }
 
@@ -404,8 +420,8 @@ export default function GlobalExamCheckoutModal({
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto shadow-lg my-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-900/40 backdrop-blur-xs overflow-y-auto overflow-x-hidden">
+      <div className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[92vh] overflow-y-auto overflow-x-hidden shadow-lg my-auto">
         {/* Header */}
         <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between sticky top-0 bg-white z-10">
           <div className="min-w-0 pr-2">
@@ -480,9 +496,9 @@ export default function GlobalExamCheckoutModal({
           )}
 
           {error && (
-            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2">
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-start gap-2 overflow-hidden">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+              <span className="min-w-0 flex-1 break-words leading-relaxed">{error}</span>
             </div>
           )}
 
@@ -752,7 +768,7 @@ export default function GlobalExamCheckoutModal({
                   <h4 className="text-sm font-semibold text-slate-900">
                     Seat Reserved Successfully
                   </h4>
-                  <p className="text-xs text-slate-500 truncate">
+                  <p className="text-xs text-slate-500 break-all">
                     Reference: <span className="font-mono">{reference}</span>
                   </p>
                 </div>

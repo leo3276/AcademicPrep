@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
+import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import {
   getGlobalExamRegistrationByReference,
   markGlobalExamPaymentExpired,
@@ -44,11 +45,15 @@ export async function GET(req: NextRequest) {
     }
 
     if (reg.status === 'paid' || reg.status === 'failed' || reg.status === 'expired') {
+      const friendlyReason =
+        reg.status === 'failed' || reg.status === 'expired'
+          ? formatMomoErrorMessage(reg.failureReason)
+          : reg.failureReason || null;
       return NextResponse.json({
         success: true,
         reference: reg.reference,
         status: reg.status,
-        failureReason: reg.failureReason || null,
+        failureReason: friendlyReason,
         registration: reg,
         seatAssignments: reg.seatAssignments,
       });
@@ -98,7 +103,10 @@ export async function GET(req: NextRequest) {
         }
 
         if (pStatus === 'failed' || pStatus === 'reversed') {
-          const reason = pData?.gateway_response || 'Payment was declined or cancelled on your phone.';
+          const reason = formatMomoErrorMessage(
+            pData?.gateway_response,
+            'Payment was declined or cancelled on your phone.'
+          );
           await markGlobalExamPaymentFailed(reference, reason);
           return NextResponse.json({
             success: true,

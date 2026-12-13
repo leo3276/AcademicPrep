@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
+import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import {
   getGlobalExamRegistrationByReference,
   markGlobalExamPaymentFailed,
@@ -61,13 +62,19 @@ export async function POST(req: NextRequest) {
 
     const json = await res.json().catch(() => null);
     if (!res.ok || !json?.status) {
-      const msg = json?.data?.message || json?.message || 'Invalid OTP. Please check and try again.';
+      const msg = formatMomoErrorMessage(
+        json?.data?.message || json?.message,
+        'Invalid OTP. Please check and try again.'
+      );
       return NextResponse.json({ success: false, message: msg }, { status: 400 });
     }
 
     const chargeStatus = String(json.data?.status || 'pay_offline');
     if (chargeStatus === 'failed') {
-      const failMsg = json.data?.gateway_response || json.data?.message || 'Transaction failed.';
+      const failMsg = formatMomoErrorMessage(
+        json.data?.gateway_response || json.data?.message,
+        'Transaction failed.'
+      );
       await markGlobalExamPaymentFailed(reference, failMsg);
       return NextResponse.json(
         { success: false, status: 'failed', message: failMsg },

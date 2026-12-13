@@ -5,6 +5,7 @@ import {
   resolveGlobalExamSubjectsSelection,
 } from '@/lib/globalExamsConfig';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
+import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import { normalizeClientNetwork, toPaystackProvider } from '@/lib/paymentsStore';
 import {
   createPendingGlobalExamRegistration,
@@ -164,10 +165,10 @@ export async function POST(req: NextRequest) {
     const chargeJson = await chargeRes.json().catch(() => null);
 
     if (!chargeRes.ok || !chargeJson?.status || !chargeJson?.data) {
-      const failMsg =
-        chargeJson?.data?.message ||
-        chargeJson?.message ||
-        'Could not initiate Mobile Money prompt. Please check the number and try again.';
+      const failMsg = formatMomoErrorMessage(
+        chargeJson?.data?.message || chargeJson?.message,
+        'Could not initiate Mobile Money prompt. Please check the number and try again.'
+      );
       await markGlobalExamPaymentFailed(reference, failMsg);
       return NextResponse.json({ success: false, reference, message: failMsg }, { status: 400 });
     }
@@ -176,7 +177,10 @@ export async function POST(req: NextRequest) {
     const chargeStatus = String(data.status || 'pay_offline');
 
     if (chargeStatus === 'failed') {
-      const failMsg = data.gateway_response || data.message || 'Mobile Money charge was declined.';
+      const failMsg = formatMomoErrorMessage(
+        data.gateway_response || data.message,
+        'Mobile Money charge was declined.'
+      );
       await markGlobalExamPaymentFailed(reference, failMsg);
       return NextResponse.json(
         { success: false, reference, status: 'failed', message: failMsg },

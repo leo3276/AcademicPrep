@@ -14,6 +14,7 @@ import {
 import { useAuth } from '@/lib/authContext';
 import { PRICING_PLANS, PricingPlan } from '@/lib/momoConfig';
 import { getSessionToken } from '@/lib/apiClient';
+import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import { EducationLevel } from '@/lib/types';
 
 interface PaystackPaymentModalProps {
@@ -132,10 +133,12 @@ export default function PaystackPaymentModal({
         if (data.status === 'failed' || data.status === 'expired') {
           if (!cancelled) {
             setError(
-              data.failureReason ||
-                (data.status === 'expired'
+              formatMomoErrorMessage(
+                data.failureReason,
+                data.status === 'expired'
                   ? 'Payment timed out before MoMo PIN approval. Please try again.'
-                  : 'Payment was declined or cancelled.')
+                  : 'Payment was declined or cancelled.'
+              )
             );
             setStage('failed');
           }
@@ -241,7 +244,12 @@ export default function PaystackPaymentModal({
 
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setError(data?.message || 'Could not initiate Mobile Money prompt. Please try again.');
+        setError(
+          formatMomoErrorMessage(
+            data?.message,
+            'Could not initiate Mobile Money prompt. Please try again.'
+          )
+        );
         return;
       }
 
@@ -288,7 +296,12 @@ export default function PaystackPaymentModal({
       });
       const data = await res.json().catch(() => null);
       if (!res.ok || !data?.success) {
-        setError(data?.message || 'Invalid OTP. Please check and try again.');
+        setError(
+          formatMomoErrorMessage(
+            data?.message,
+            'Invalid OTP. Please check and try again.'
+          )
+        );
         return;
       }
 
@@ -311,9 +324,9 @@ export default function PaystackPaymentModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 overflow-y-auto">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs p-4 overflow-y-auto overflow-x-hidden">
       <div
-        className="relative w-full max-w-md rounded-2xl bg-white border border-neutral-200/90 shadow-2xl overflow-hidden my-auto"
+        className="relative w-full max-w-md rounded-2xl bg-white border border-neutral-200/90 shadow-2xl overflow-hidden overflow-x-hidden my-auto"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -417,7 +430,7 @@ export default function PaystackPaymentModal({
               />
 
               {error && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs break-words">
                   {error}
                 </div>
               )}
@@ -446,7 +459,7 @@ export default function PaystackPaymentModal({
                 <h3 className="text-base font-semibold text-neutral-950">
                   Payment Not Completed
                 </h3>
-                <p className="text-xs text-neutral-500 max-w-xs mx-auto leading-relaxed">
+                <p className="text-xs text-neutral-500 max-w-xs mx-auto leading-relaxed break-words">
                   {error || 'The Mobile Money prompt was not approved in time.'}
                 </p>
               </div>
@@ -563,7 +576,7 @@ export default function PaystackPaymentModal({
               </div>
 
               {error && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs break-words">
                   {error}
                 </div>
               )}
@@ -716,7 +729,7 @@ export default function PaystackPaymentModal({
               </div>
 
               {error && (
-                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs">
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs break-words">
                   {error}
                 </div>
               )}
