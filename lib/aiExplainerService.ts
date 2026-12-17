@@ -723,6 +723,90 @@ function shuffleFourOptions(
   };
 }
 
+const GIVEAWAY_META_OPTION_RE =
+  /\b(all of the above|none of the above|both [a-d] and [a-d])\b/i;
+const EXTREME_ABSOLUTE_RE =
+  /\b(always|never|solely|exclusively|completely ignores|has no effect|entirely unrelated|impossible|irrelevant|only ever)\b/i;
+
+function countWordsSimple(text: string): number {
+  const m = String(text || '').trim().match(/\S+/g);
+  return m ? m.length : 0;
+}
+
+function hasObviousAnswerGiveaway(
+  options: [string, string, string, string],
+  correctIdx: number
+): boolean {
+  if (options.some((opt) => GIVEAWAY_META_OPTION_RE.test(opt))) {
+    return true;
+  }
+
+  const correctText = options[correctIdx] || '';
+  const distractors = options.filter((_, idx) => idx !== correctIdx);
+  if (distractors.length < 3) return false;
+
+  const correctLen = correctText.length;
+  const distLens = distractors.map((d) => d.length);
+  const avgDistLen = distLens.reduce((sum, n) => sum + n, 0) / distLens.length;
+  const maxDistLen = Math.max(...distLens);
+
+  const correctWords = countWordsSimple(correctText);
+  const maxDistWords = Math.max(...distractors.map(countWordsSimple));
+
+  if (
+    correctLen > maxDistLen * 1.45 &&
+    correctLen > avgDistLen * 1.65 &&
+    correctWords >= maxDistWords + 5
+  ) {
+    return true;
+  }
+
+  const correctHasAbsolute = EXTREME_ABSOLUTE_RE.test(correctText);
+  const distAbsolutes = distractors.filter((d) => EXTREME_ABSOLUTE_RE.test(d)).length;
+  if (!correctHasAbsolute && distAbsolutes >= 2) {
+    return true;
+  }
+
+  return false;
+}
+
+function rebalanceAnswerPositions(
+  questions: UniversityObjectiveQuestion[],
+  seedBase: number
+): UniversityObjectiveQuestion[] {
+  if (questions.length === 0) return questions;
+
+  const targets: Array<0 | 1 | 2 | 3> = [];
+  for (let i = 0; i < questions.length; i++) {
+    targets.push(((i + seedBase) % 4) as 0 | 1 | 2 | 3);
+  }
+  for (let i = targets.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const tmp = targets[i];
+    targets[i] = targets[j];
+    targets[j] = tmp;
+  }
+
+  return questions.map((q, idx) => {
+    const targetSlot = targets[idx];
+    if (q.correctOptionIndex === targetSlot) return q;
+    const nextOptions: [string, string, string, string] = [...q.options] as [
+      string,
+      string,
+      string,
+      string,
+    ];
+    const currentCorrectText = nextOptions[q.correctOptionIndex];
+    nextOptions[q.correctOptionIndex] = nextOptions[targetSlot];
+    nextOptions[targetSlot] = currentCorrectText;
+    return {
+      ...q,
+      options: nextOptions,
+      correctOptionIndex: targetSlot,
+    };
+  });
+}
+
 function parseObjectiveBatch(
   parsed: { questions?: any[] } | null,
   idPrefix: string,
@@ -851,10 +935,23 @@ function buildGroundedObjectiveFallback(
       if (excludedNorm.has(normalizeStemKey(stem))) continue;
     }
 
-    const distractors = allStatements.filter((s) => s !== item.statement).slice(0, 3);
+    const distPool = Array.from(
+      new Set(allStatements.filter((s) => s !== item.statement))
+    ).sort(
+      (a, b) =>
+        Math.abs(a.length - item.statement.length) -
+        Math.abs(b.length - item.statement.length)
+    );
+    const distractors: string[] = [];
+    if (distPool.length > 0) {
+      const rotateStart = (i + variationOffset) % Math.max(1, Math.min(distPool.length, 6));
+      for (let d = 0; d < distPool.length && distractors.length < 3; d++) {
+        distractors.push(distPool[(rotateStart + d) % distPool.length]);
+      }
+    }
     while (distractors.length < 3) {
       distractors.push(
-        `This statement applies to an unrelated theoretical framework (${distractors.length + 1}).`
+        `A secondary concept discussed elsewhere in this module (${distractors.length + 1}).`
       );
     }
 
@@ -943,7 +1040,8 @@ export async function generateObjectiveQuestionsWithAI(params: {
     }
   }
 
-  const collected: UniversityObjectiveQuestion[] = [];
+  const cleanCollected: UniversityObjectiveQuestion[] = [];
+  const skewedFallback: UniversityObjectiveQuestion[] = [];
   const excludedNormSet = new Set<string>(excludeList.map(normalizeStemKey).filter(Boolean));
   const excludedTokenSets: Array<Set<string>> = excludeList.map(tokenizeStemWords);
   let usedProvider: LLMProviderUsed = 'grounded';
@@ -965,19 +1063,22 @@ export async function generateObjectiveQuestionsWithAI(params: {
         const materialBlock = segment
           .map((p) => `[PAGE ${p.pageNumber}]\n${p.text}`)
           .join('\n\n---\n\n');
-        const requestCount = Math.min(batchCount + 2, 16);
+        const requestCount = Math.min(batchCount + 4, 16);
 
-        const systemPrompt = `You are a University of Ghana (Legon) lecturer creating Set #${setNum} of Sakai-style objective multiple-choice examination questions from the provided section of course material.
+        const systemPrompt = `You are a strict University of Ghana (Legon) lecturer creating Set #${setNum} of authentic Sakai-style undergraduate multiple-choice exam questions from the provided course material.
 
-Rules:
-1. Create exactly ${requestCount} distinct undergraduate objective questions testing real concepts, definitions, mechanisms, comparisons, and applications directly from this section.
+Critical Exam-Writing & Anti-Cueing Rules:
+1. Create exactly ${requestCount} challenging, distinct undergraduate objective questions (mixing conceptual distinctions, mechanism comparisons, and short applied scenarios) directly grounded in this section.
 2. NEVER start a question with "According to page", "According to chapter", or "In this slide". Write clean, direct exam stems.
 3. Spread questions across ALL pages shown below rather than focusing only on the first page.
-4. Each question MUST have 4 plausible, distinct options and "correctIndex" (0-3), a concise 1-2 sentence explanation, and "sourcePage" matching a [PAGE X] number.
-5. Output ONLY valid JSON.`;
+4. STRICT LENGTH & GRAMMAR PARITY: All 4 options (A, B, C, D) MUST have nearly identical word count (within ~20-25% of each other) and parallel grammatical structure. NEVER make the correct option noticeably longer, more qualified, or more detailed than the wrong options.
+5. GENUINELY COMPETITIVE DISTRACTORS: Every wrong option MUST be a serious, plausible academic alternative drawn from sibling concepts, adjacent mechanisms, related theories, swapped stages/authors, or subtle conceptual misconceptions from THIS SAME material — a student who did NOT study the slides must NOT be able to deduce the answer by common sense or elimination.
+6. NO DEAD-GIVEAWAY WORDING: Match tone, hedging, and technical register across all 4 options. NEVER put extreme absolutes ("always", "never", "solely", "completely ignores", "irrelevant") only in wrong options while hedging only the right answer. NEVER use "All of the above", "None of the above", or "Both A and B". NEVER repeat a distinctive keyword from the question stem exclusively in the correct option.
+7. Each question MUST include "correctIndex" (0-3, varied unpredictably across questions), a concise 1-2 sentence explanation, and "sourcePage" matching a [PAGE X] number.
+8. Output ONLY valid JSON.`;
 
         const userPrompt = `Course: "${params.title || 'Uploaded Course Material'}" (Set #${setNum}, Section ${batchIdx + 1} of ${batches.length})
-Generate ${requestCount} NEW objective questions from these pages:${exclusionPromptBlock}
+Generate ${requestCount} NEW university-level objective questions from these pages (remember: keep all 4 options parallel in length, academic tone, and plausibility so the answer never stands out):${exclusionPromptBlock}
 ${materialBlock}
 
 Return strictly valid JSON:
@@ -985,7 +1086,7 @@ Return strictly valid JSON:
   "questions": [
     {
       "question": "Direct university exam question?",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
+      "options": ["Concise parallel option A", "Concise parallel option B", "Concise parallel option C", "Concise parallel option D"],
       "correctIndex": 0,
       "explanation": "Concise 1-2 sentence explanation.",
       "sourcePage": ${segment[0].pageNumber}
@@ -1016,18 +1117,35 @@ Return strictly valid JSON:
         if (!isDuplicateOrNearDuplicate(item.question, excludedNormSet, excludedTokenSets)) {
           excludedNormSet.add(normalizeStemKey(item.question));
           excludedTokenSets.push(tokenizeStemWords(item.question));
-          collected.push(item);
+          if (hasObviousAnswerGiveaway(item.options, item.correctOptionIndex)) {
+            skewedFallback.push(item);
+          } else {
+            cleanCollected.push(item);
+          }
         }
       }
     }
   }
 
-  if (collected.length >= 3) {
-    return { questions: collected.slice(0, count), source: 'ai', provider: usedProvider };
+  const finalAiList = [...cleanCollected];
+  for (const item of skewedFallback) {
+    if (finalAiList.length >= count) break;
+    finalAiList.push(item);
+  }
+
+  if (finalAiList.length >= 3) {
+    return {
+      questions: rebalanceAnswerPositions(finalAiList.slice(0, count), setNum),
+      source: 'ai',
+      provider: usedProvider,
+    };
   }
 
   return {
-    questions: buildGroundedObjectiveFallback(substantive, count, excludeList, variationOffset),
+    questions: rebalanceAnswerPositions(
+      buildGroundedObjectiveFallback(substantive, count, excludeList, variationOffset),
+      setNum
+    ),
     source: 'grounded',
     provider: 'grounded',
   };
