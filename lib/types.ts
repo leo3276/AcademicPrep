@@ -10,8 +10,10 @@ export interface Student {
   fullName: string;
   currentLevel: EducationLevel;
   hasFullAccess: boolean;
-  accessType?: 'Full Pass' | 'Free Trial' | 'Expired';
+  accessType?: 'Full Pass' | 'Grace Period' | 'Free Trial' | 'Expired';
   accessExpiresAt?: string;
+  graceEndsAt?: string | null;
+  isGracePeriod?: boolean;
   trialStartedAt?: string;
   trialExpiresAt?: string;
   completedTopicIds?: string[];
@@ -196,7 +198,7 @@ export interface AdminStudentDetail {
   phone: string;
   name: string;
   level: EducationLevel;
-  accessType: 'Full Pass' | 'Free Trial' | 'Expired';
+  accessType: 'Full Pass' | 'Grace Period' | 'Free Trial' | 'Expired';
   accessExpiresAt?: string;
   lastActive: string;
   topicsCompleted: number;

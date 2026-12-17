@@ -3,10 +3,11 @@ import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
 import { findStudentByPhone, grantPaidAccess } from '@/lib/dbService';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
 import { recordVerifiedPaystackPayment } from '@/lib/momoClaimsStore';
+import { getPaymentByReference } from '@/lib/paymentsStore';
 
 export const runtime = 'nodejs';
 
-const MIN_AMOUNT_PESEWAS = 3000; // GHS 30.00 minimum pass
+const MIN_GRACE_AMOUNT_PESEWAS = 2500; // GHS 25.00 grace-discounted pass minimum
 
 function extractPhone(paystackData: any): string {
   const customPhone = paystackData?.metadata?.custom_fields?.find(
@@ -36,7 +37,8 @@ function resolveTierFromPaystack(paystackData: any): {
   if (metaPlan === 'term' || amountPesewas >= 6000) {
     return { planId: 'term', amountGhs: 60, validityDays: 90 };
   }
-  return { planId: 'monthly', amountGhs: 30, validityDays: 30 };
+  const actualAmountGhs = amountPesewas >= 2500 ? Math.round(amountPesewas / 100) : 30;
+  return { planId: 'monthly', amountGhs: actualAmountGhs, validityDays: 30 };
 }
 
 export async function POST(req: NextRequest) {
@@ -97,7 +99,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: false, message: 'Unexpected payment currency.' }, { status: 400 });
     }
 
-    if (Number(paystackData.amount) < MIN_AMOUNT_PESEWAS) {
+    const verifiedRef = String(paystackData.reference || reference);
+    const existingPayment = await getPaymentByReference(verifiedRef);
+    const minRequiredPesewas = existingPayment
+      ? existingPayment.amountPesewas
+      : paystackData?.metadata?.grace_discount_applied === true
+      ? MIN_GRACE_AMOUNT_PESEWAS
+      : 3000;
+
+    if (Number(paystackData.amount) < MIN_GRACE_AMOUNT_PESEWAS || Number(paystackData.amount) < minRequiredPesewas) {
       return NextResponse.json(
         { success: false, message: 'Payment amount does not cover the pass price.' },
         { status: 400 }

@@ -4,6 +4,7 @@ import { supabaseAdmin } from './supabaseClient';
 import { adminGrantAccess, adminRevokeAccess, findStudentByPhone } from './dbService';
 import { normalizePhone } from './serverAuth';
 import { uploadToR2, isR2Configured, R2_PUBLIC_URL } from './r2Client';
+import { evaluatePassStatus } from './passStatus';
 import {
   OFFICIAL_MOMO_DETAILS,
   PRICING_PLANS,
@@ -36,7 +37,6 @@ function filterValidClaims(raw: unknown): MomoClaim[] {
       Boolean(
         c &&
           c.planId &&
-          Number(c.amountGhs) !== 25 &&
           (c.recipientNumber === 'PAYSTACK' || String(c.id || '').startsWith('PAYSTACK-'))
       )
   );
@@ -346,13 +346,22 @@ export async function syncStudentExpiryFromClaims(
   if (expiryMs <= 0) return null;
 
   const expiresIso = new Date(expiryMs).toISOString();
-  const isActive = expiryMs > Date.now();
+  const status = evaluatePassStatus({
+    hasFullAccessFlag: true,
+    accessExpiresAt: expiresIso,
+  });
+  const mappedType =
+    status.state === 'grace'
+      ? 'Grace Period'
+      : status.state === 'expired'
+      ? 'Expired'
+      : 'Full Pass';
 
   await supabaseAdmin
     .from('students')
     .update({
-      has_full_access: isActive,
-      access_type: isActive ? 'Full Pass' : 'Expired',
+      has_full_access: status.hasFullAccess,
+      access_type: mappedType,
       access_expires_at: expiresIso,
       updated_at: new Date().toISOString(),
     })

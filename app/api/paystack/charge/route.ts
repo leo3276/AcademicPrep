@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
 import { resolvePlanById } from '@/lib/momoConfig';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
+import { evaluatePassStatus, getEffectivePlanPriceGhs } from '@/lib/passStatus';
 import {
   createPendingPayment,
   normalizeClientNetwork,
@@ -60,7 +61,15 @@ export async function POST(req: NextRequest) {
 
     // 2. Look up the price strictly on the server (never accept amount from client)
     const plan = resolvePlanById(rawPlanId);
-    const amountPesewas = plan.amountGhs * 100;
+    const passStatus = evaluatePassStatus({
+      hasFullAccessFlag: Boolean(studentRow.has_full_access),
+      accessExpiresAt:
+        typeof studentRow.access_expires_at === 'string' ? studentRow.access_expires_at : null,
+      accessType: typeof studentRow.access_type === 'string' ? studentRow.access_type : null,
+    });
+    const effectiveAmountGhs = getEffectivePlanPriceGhs(plan.id, passStatus.isGracePeriod);
+    const graceDiscountApplied = plan.id === 'monthly' && passStatus.isGracePeriod;
+    const amountPesewas = effectiveAmountGhs * 100;
 
     const secretKey = getPaystackSecretKey();
     if (!secretKey) {
@@ -111,6 +120,8 @@ export async function POST(req: NextRequest) {
           plan_id: plan.id,
           plan_label: plan.label,
           validity_days: plan.validityDays,
+          grace_discount_applied: graceDiscountApplied,
+          regular_amount_ghs: plan.amountGhs,
           custom_fields: [
             {
               display_name: 'Student Name',
@@ -164,7 +175,8 @@ export async function POST(req: NextRequest) {
         data.display_text ||
         chargeJson.message ||
         'Check your phone and enter your MoMo PIN to approve the payment.',
-      amountGhs: plan.amountGhs,
+      amountGhs: effectiveAmountGhs,
+      graceDiscountApplied,
       planId: plan.id,
       planLabel: plan.label,
     });

@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { normalizePhone } from '@/lib/serverAuth';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
-import { markPaymentSuccess, markPaymentFailed } from '@/lib/paymentsStore';
+import { getPaymentByReference, markPaymentSuccess, markPaymentFailed } from '@/lib/paymentsStore';
 import {
   getGlobalExamRegistrationByReference,
   markGlobalExamPaymentFailed,
@@ -11,7 +11,7 @@ import {
 
 export const runtime = 'nodejs';
 
-const MIN_AMOUNT_PESEWAS = 3000;
+const MIN_GRACE_AMOUNT_PESEWAS = 2500;
 
 export async function POST(req: NextRequest) {
   try {
@@ -88,7 +88,14 @@ export async function POST(req: NextRequest) {
     }
 
     const amountPesewas = Number(data.amount || 0);
-    if (amountPesewas < MIN_AMOUNT_PESEWAS) {
+    const existingPayment = await getPaymentByReference(reference);
+    const minRequiredPesewas = existingPayment
+      ? existingPayment.amountPesewas
+      : data?.metadata?.grace_discount_applied === true
+      ? MIN_GRACE_AMOUNT_PESEWAS
+      : 3000;
+
+    if (amountPesewas < MIN_GRACE_AMOUNT_PESEWAS || amountPesewas < minRequiredPesewas) {
       return NextResponse.json({ received: true });
     }
 

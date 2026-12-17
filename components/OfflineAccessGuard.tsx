@@ -6,7 +6,7 @@ import { WifiOff, Wifi, Crown, RefreshCw, CheckCircle2 } from 'lucide-react';
 import PaystackPaymentModal from './PaystackPaymentModal';
 
 export default function OfflineAccessGuard() {
-  const { student, isTrialActive } = useAuth();
+  const { hasFullAccess, isTrialActive } = useAuth();
   const [isOffline, setIsOffline] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [showPaymentModal, setShowPaymentModal] = useState(false);
@@ -40,7 +40,7 @@ export default function OfflineAccessGuard() {
 
   if (!mounted) return null;
 
-  const isVip = Boolean(student?.accessType === 'Full Pass');
+  const isVip = Boolean(hasFullAccess);
 
   // If user just reconnected
   if (justCameOnline) {

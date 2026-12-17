@@ -11,14 +11,14 @@ const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
 export default function PaidPassAnnouncementModal() {
   const pathname = usePathname();
-  const { hasFullAccess, isLoading } = useAuth();
+  const { hasFullAccess, passStatus, isLoading } = useAuth();
   const [visible, setVisible] = useState(false);
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const timerRef = useRef<NodeJS.Timeout | null>(null);
 
   useEffect(() => {
     if (isLoading) return;
-    if (hasFullAccess) {
+    if (hasFullAccess || passStatus.isGracePeriod || passStatus.isExpired) {
       setVisible(false);
       return;
     }
@@ -72,7 +72,7 @@ export default function PaidPassAnnouncementModal() {
         if (timerRef.current) clearTimeout(timerRef.current);
       };
     }
-  }, [hasFullAccess, isLoading, pathname]);
+  }, [hasFullAccess, passStatus.isGracePeriod, passStatus.isExpired, isLoading, pathname]);
 
   const handleDismiss = () => {
     setVisible(false);

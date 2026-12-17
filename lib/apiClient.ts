@@ -1,6 +1,7 @@
 'use client';
 
 import { Student, EducationLevel, StudentTopicProgress, AccessPin } from './types';
+import { evaluatePassStatus } from './passStatus';
 
 /**
  * Browser-side API client.
@@ -150,9 +151,20 @@ const LEVEL_FALLBACK: EducationLevel = 'JHS 1';
 export function mapStudent(raw: any): Student | null {
   if (!raw || typeof raw !== 'object' || !raw.phoneNumber) return null;
 
-  const expiresAt = raw.accessExpiresAt || undefined;
-  const isExpired = expiresAt ? new Date(expiresAt).getTime() <= Date.now() : false;
-  const hasFullAccess = Boolean(raw.hasFullAccess) && !isExpired;
+  const status = evaluatePassStatus({
+    hasFullAccessFlag: Boolean(raw.hasFullAccess),
+    accessExpiresAt: raw.accessExpiresAt || null,
+    accessType: raw.accessType || null,
+  });
+
+  const accessType: Student['accessType'] =
+    status.state === 'free'
+      ? 'Free Trial'
+      : status.state === 'grace'
+      ? 'Grace Period'
+      : status.state === 'expired'
+      ? 'Expired'
+      : 'Full Pass';
 
   return {
     id: String(raw.id || ''),
@@ -161,9 +173,11 @@ export function mapStudent(raw: any): Student | null {
     currentLevel: (ALLOWED_LEVELS as string[]).includes(raw.currentLevel)
       ? (raw.currentLevel as EducationLevel)
       : LEVEL_FALLBACK,
-    hasFullAccess,
-    accessType: isExpired ? 'Expired' : raw.accessType || (hasFullAccess ? 'Full Pass' : 'Free Trial'),
-    accessExpiresAt: expiresAt,
+    hasFullAccess: status.hasFullAccess,
+    accessType,
+    accessExpiresAt: status.accessExpiresAt || undefined,
+    graceEndsAt: status.graceEndsAt,
+    isGracePeriod: status.isGracePeriod,
     completedTopicIds: Array.isArray(raw.completedTopicIds) ? raw.completedTopicIds : [],
     topicsCompletedCount: Number(raw.topicsCompletedCount) || 0,
     createdAt: raw.createdAt || new Date().toISOString(),

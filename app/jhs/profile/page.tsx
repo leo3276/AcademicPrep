@@ -11,6 +11,13 @@ import { getStudentQuizMistakes, QuizMistakeRecord } from '@/lib/weeklyProgressT
 import BeceGradeCalculator from '@/components/BeceGradeCalculator';
 import StudentTimetablePlanner from '@/components/StudentTimetablePlanner';
 import TrialCountdownBanner from '@/components/TrialCountdownBanner';
+import {
+  evaluatePassStatus,
+  formatGraceCountdown,
+  GRACE_MONTHLY_DISCOUNT_GHS,
+  GRACE_MONTHLY_PRICE_GHS,
+  NORMAL_MONTHLY_PRICE_GHS,
+} from '@/lib/passStatus';
 import { 
   User, 
   Phone, 
@@ -33,7 +40,8 @@ import {
   Calculator,
   ChevronRight,
   Zap,
-  Calendar
+  Calendar,
+  Clock
 } from 'lucide-react';
 
 export default function StudentProfilePage() {
@@ -45,11 +53,13 @@ export default function StudentProfilePage() {
     redeemPin, 
     logoutStudent,
     hasFullAccess,
+    passStatus,
     isTrialActive,
     trialDaysRemaining
   } = useAuth();
 
   const [mounted, setMounted] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [activeTab, setActiveTab] = useState<'overview' | 'calculator' | 'timetable' | 'leaderboard' | 'access'>('overview');
   
   // Leaderboard states
@@ -90,6 +100,19 @@ export default function StudentProfilePage() {
       setDaysRemaining(Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60 * 24))));
     }
   }, [student?.accessExpiresAt]);
+
+  useEffect(() => {
+    if (!passStatus.isGracePeriod) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [passStatus.isGracePeriod]);
+
+  const livePass = evaluatePassStatus({
+    hasFullAccessFlag: student?.hasFullAccess,
+    accessExpiresAt: student?.accessExpiresAt || null,
+    accessType: student?.accessType || null,
+    nowMs,
+  });
 
   // Academic Statistics
   const completedTopicsCount = useMemo(() => {
@@ -256,9 +279,17 @@ export default function StudentProfilePage() {
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
                     {student.currentLevel}
                   </span>
-                  {hasFullAccess ? (
+                  {livePass.state === 'grace' ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                      Grace Access ({formatGraceCountdown(livePass.msUntilGraceEnds)} left)
+                    </span>
+                  ) : hasFullAccess ? (
                     <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
                       Full Pass Active
+                    </span>
+                  ) : livePass.state === 'expired' ? (
+                    <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
+                      Pass Expired
                     </span>
                   ) : (
                     <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
@@ -654,12 +685,39 @@ export default function StudentProfilePage() {
         {activeTab === 'access' && (
           <div className="space-y-6 animate-in fade-in duration-200">
             {/* Plan Status Card */}
-            {isFullPass ? (
-              <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-5 sm:p-6 space-y-4">
+            {livePass.state === 'grace' ? (
+              <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-5 sm:p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Clock className="w-5 h-5 text-amber-700" />
+                    <h3 className="text-base font-bold text-neutral-950">3-Day Grace Access Active</h3>
+                  </div>
+                  <span className="font-mono tabular-nums text-xs font-semibold text-neutral-900 bg-white border border-amber-200 px-3 py-1 rounded-full">
+                    {formatGraceCountdown(livePass.msUntilGraceEnds, true)} left
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-700 leading-relaxed">
+                  Your Full Pass expired, so your access stays unlocked during this 3-day grace window. Renew your Monthly Pass now for <strong>GH₵ {GRACE_MONTHLY_PRICE_GHS}</strong> (GH₵ {GRACE_MONTHLY_DISCOUNT_GHS} off) before the timer ends and it returns to GH₵ {NORMAL_MONTHLY_PRICE_GHS}.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalTab('momo');
+                    setShowBuyModal(true);
+                  }}
+                  className="py-2.5 px-5 bg-neutral-950 hover:bg-neutral-800 text-white rounded-xl text-xs font-medium transition cursor-pointer"
+                >
+                  Renew Monthly — GH₵ {GRACE_MONTHLY_PRICE_GHS}
+                </button>
+              </div>
+            ) : isFullPass ? (
+              <div className={`${livePass.isExpiringSoon ? 'bg-amber-50/50 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'} border rounded-2xl p-5 sm:p-6 space-y-4`}>
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <ShieldCheck className="w-5 h-5 text-emerald-600" />
-                    <h3 className="text-base font-bold text-emerald-950">VIP Full Pass Active</h3>
+                    <ShieldCheck className={`w-5 h-5 ${livePass.isExpiringSoon ? 'text-amber-700' : 'text-emerald-600'}`} />
+                    <h3 className="text-base font-bold text-emerald-950">
+                      {livePass.isExpiringSoon ? 'Full Pass Expiring Soon' : 'VIP Full Pass Active'}
+                    </h3>
                   </div>
                   <span className="text-xs font-semibold text-emerald-800 bg-emerald-200/60 px-3 py-1 rounded-full">
                     All 9 Subjects Unlocked
@@ -669,21 +727,62 @@ export default function StudentProfilePage() {
                   You have full, unrestricted access to all curriculum topics, diagnostic quizzes, 2008–2026 BECE Past Question PDFs, Trial Mocks, and Adaptive Weekly Examinations.
                 </p>
                 {student.accessExpiresAt && (
-                  <div className="text-xs text-emerald-800 pt-3 border-t border-emerald-200/70 flex items-center justify-between font-medium">
+                  <div className="text-xs text-emerald-800 pt-3 border-t border-emerald-200/70 flex flex-wrap items-center justify-between gap-2 font-medium">
                     <span className="flex items-center gap-1.5">
                       <Calendar className="w-3.5 h-3.5" />
                       <span>Pass Expiration:</span>
                     </span>
-                    <span className="font-bold">
-                      {new Date(student.accessExpiresAt).toLocaleDateString(undefined, {
-                        month: 'short',
-                        day: 'numeric',
-                        year: 'numeric',
-                      })}
-                      {daysRemaining !== null && ` (${daysRemaining} days remaining)`}
-                    </span>
+                    <div className="flex items-center gap-3">
+                      <span className="font-bold">
+                        {new Date(student.accessExpiresAt).toLocaleDateString(undefined, {
+                          month: 'short',
+                          day: 'numeric',
+                          year: 'numeric',
+                        })}
+                        {daysRemaining !== null && ` (${daysRemaining} days remaining)`}
+                      </span>
+                      {livePass.isExpiringSoon && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalTab('momo');
+                            setShowBuyModal(true);
+                          }}
+                          className="py-1 px-3 bg-neutral-950 hover:bg-neutral-800 text-white rounded-lg text-[11px] font-medium transition cursor-pointer"
+                        >
+                          Renew Early
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
+              </div>
+            ) : livePass.state === 'expired' ? (
+              <div className="bg-white border border-neutral-200/80 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle className="w-4 h-4 text-neutral-700" />
+                    <h3 className="text-base font-semibold text-neutral-900">Full Pass Expired</h3>
+                  </div>
+                  {livePass.accessExpiresAt && (
+                    <span className="text-xs font-mono font-medium px-2.5 py-1 rounded-lg bg-neutral-100 text-neutral-700">
+                      Ended {new Date(livePass.accessExpiresAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-neutral-500 leading-relaxed">
+                  Your Full Pass and 3-day grace window have ended. Renew for GH₵ {NORMAL_MONTHLY_PRICE_GHS} (30 days), GH₵ 60 (90 days), or GH₵ 120 (180 days) to restore full access to all topics, past questions, and weekly exams.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setModalTab('momo');
+                    setShowBuyModal(true);
+                  }}
+                  className="py-2.5 px-5 bg-neutral-900 hover:bg-neutral-800 text-white rounded-xl text-xs font-medium transition cursor-pointer"
+                >
+                  Renew Full Pass
+                </button>
               </div>
             ) : (
               <div className="bg-white border border-neutral-200/80 rounded-2xl p-5 sm:p-6 space-y-4 shadow-2xs">
@@ -697,7 +796,7 @@ export default function StudentProfilePage() {
                   </span>
                 </div>
                 <p className="text-xs text-neutral-500 leading-relaxed">
-                  Your free account includes the first 3 topics of every subject. Unlock a Full Pass via Mobile Money (GH₵ 30 Monthly, GH₵ 60 Term, or GH₵ 180 Annual) to access all topics, past questions, trial questions, weekly exams, timetable, and school checker.
+                  Your free account includes the first 3 topics of every subject. Unlock a Full Pass via Mobile Money (GH₵ 30 Monthly, GH₵ 60 Term, or GH₵ 120 6-Month) to access all topics, past questions, trial questions, weekly exams, timetable, and school checker.
                 </p>
                 <button
                   type="button"

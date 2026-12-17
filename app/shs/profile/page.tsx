@@ -12,6 +12,11 @@ import { SHS_ELECTIVE_GROUPS, getElectiveSubjects } from '@/lib/curriculumShsEle
 import { getStudentQuizMistakes, QuizMistakeRecord } from '@/lib/weeklyProgressTracker';
 import StudentTimetablePlanner from '@/components/StudentTimetablePlanner';
 import TrialCountdownBanner from '@/components/TrialCountdownBanner';
+import {
+  evaluatePassStatus,
+  formatGraceCountdown,
+  GRACE_MONTHLY_PRICE_GHS,
+} from '@/lib/passStatus';
 import { 
   User, 
   Phone, 
@@ -34,7 +39,8 @@ import {
   ChevronRight,
   Zap,
   Calendar,
-  Crown
+  Crown,
+  Clock
 } from 'lucide-react';
 
 function ShsProfileContent() {
@@ -47,11 +53,13 @@ function ShsProfileContent() {
     redeemPin, 
     logoutStudent,
     hasFullAccess,
+    passStatus,
     isTrialActive,
     trialDaysRemaining
   } = useAuth();
 
   const [mounted, setMounted] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const initialTabParam = searchParams.get('tab');
   const [activeTab, setActiveTab] = useState<'overview' | 'timetable' | 'leaderboard' | 'access'>(
     initialTabParam === 'timetable' ? 'timetable' : 'overview'
@@ -95,6 +103,19 @@ function ShsProfileContent() {
       setDaysRemaining(Math.max(0, Math.ceil(msLeft / (1000 * 60 * 60 * 24))));
     }
   }, [student?.accessExpiresAt]);
+
+  useEffect(() => {
+    if (!passStatus.isGracePeriod) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [passStatus.isGracePeriod]);
+
+  const livePass = evaluatePassStatus({
+    hasFullAccessFlag: student?.hasFullAccess,
+    accessExpiresAt: student?.accessExpiresAt || null,
+    accessType: student?.accessType || null,
+    nowMs,
+  });
 
   // Synchronize tab if query param changes
   useEffect(() => {
@@ -328,9 +349,17 @@ function ShsProfileContent() {
                 <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">
                   {student.currentLevel}
                 </span>
-                {student.hasFullAccess ? (
+                {livePass.state === 'grace' ? (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                    Grace Access ({formatGraceCountdown(livePass.msUntilGraceEnds)} left)
+                  </span>
+                ) : student.hasFullAccess ? (
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200">
                     Full Pass Active
+                  </span>
+                ) : livePass.state === 'expired' ? (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
+                    Pass Expired
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-neutral-100 text-neutral-700 border border-neutral-200">
@@ -671,26 +700,46 @@ function ShsProfileContent() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-100">
               <div className="space-y-1">
                 <div className="flex items-center gap-2">
-                  <Crown className="w-4 h-4 text-amber-500" />
+                  {livePass.state === 'grace' ? (
+                    <Clock className="w-4 h-4 text-amber-700" />
+                  ) : (
+                    <Crown className="w-4 h-4 text-amber-500" />
+                  )}
                   <h3 className="text-base font-bold text-slate-900">
-                    {isTrialActive ? '30-Day Free Trial Active' : 'AcademicPrep VIP Pass'}
+                    {livePass.state === 'grace'
+                      ? `3-Day Grace Access (${formatGraceCountdown(livePass.msUntilGraceEnds, true)} left)`
+                      : livePass.state === 'expired'
+                      ? 'AcademicPrep Pass Expired'
+                      : isTrialActive
+                      ? '30-Day Free Trial Active'
+                      : 'AcademicPrep VIP Pass'}
                   </h3>
                 </div>
                 <p className="text-xs text-slate-500">
-                  {isTrialActive
+                  {livePass.state === 'grace'
+                    ? `Your pass expired. Renew Monthly now for GH₵ ${GRACE_MONTHLY_PRICE_GHS} (GH₵ 5 off) before the timer ends.`
+                    : livePass.state === 'expired'
+                    ? 'Your pass and 3-day grace window have ended. Renew to restore full WASSCE access.'
+                    : isTrialActive
                     ? 'All WASSCE lesson notes, worked examples, quizzes, and personal timetable tools are 100% unlocked with zero payment.'
                     : 'Full unrestricted access to all WASSCE lesson notes, worked examples, quizzes, and personal timetable tools.'}
                 </p>
               </div>
 
-                  {!student?.hasFullAccess && (
+              {(livePass.state === 'grace' || !student?.hasFullAccess) && (
                 <button
                   type="button"
                   onClick={() => setShowBuyModal(true)}
                   className="py-2.5 px-4 rounded-xl bg-neutral-900 hover:bg-neutral-800 text-white font-medium text-xs transition flex items-center justify-center gap-1.5 cursor-pointer self-start sm:self-auto shrink-0"
                 >
                   <Lock className="w-3.5 h-3.5" />
-                  <span>Unlock Full Pass</span>
+                  <span>
+                    {livePass.state === 'grace'
+                      ? `Renew GH₵ ${GRACE_MONTHLY_PRICE_GHS}`
+                      : livePass.state === 'expired'
+                      ? 'Renew Full Pass'
+                      : 'Unlock Full Pass'}
+                  </span>
                 </button>
               )}
             </div>

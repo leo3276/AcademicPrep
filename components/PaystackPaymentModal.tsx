@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/authContext';
 import { PRICING_PLANS, PricingPlan } from '@/lib/momoConfig';
+import { formatGraceCountdown, getEffectivePlanPriceGhs, GRACE_MONTHLY_DISCOUNT_GHS, GRACE_MONTHLY_PRICE_GHS } from '@/lib/passStatus';
 import { getSessionToken } from '@/lib/apiClient';
 import { formatMomoErrorMessage } from '@/lib/momoErrors';
 import { EducationLevel } from '@/lib/types';
@@ -54,9 +55,10 @@ export default function PaystackPaymentModal({
   onSuccess,
   featureName,
 }: PaystackPaymentModalProps) {
-  const { student, signInStudent, registerStudent, refreshStudent } = useAuth();
+  const { student, passStatus, signInStudent, registerStudent, refreshStudent } = useAuth();
 
   const [selectedPlan, setSelectedPlan] = useState<PricingPlan>(PRICING_PLANS[0]);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [network, setNetwork] = useState<'mtn' | 'vod' | 'atl'>('mtn');
   const [momoPhone, setMomoPhone] = useState(student?.phoneNumber || '');
 
@@ -92,8 +94,22 @@ export default function PaystackPaymentModal({
       setOtpInput('');
       setError('');
       setSecondsLeft(TIMEOUT_SECONDS);
+      setNowMs(Date.now());
     }
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !passStatus.isGracePeriod) return;
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, passStatus.isGracePeriod]);
+
+  const graceEndMs = passStatus.graceEndsAt ? new Date(passStatus.graceEndsAt).getTime() : 0;
+  const liveGraceMsRemaining = Math.max(0, graceEndMs - nowMs);
+  const liveGrace = Boolean(passStatus.isGracePeriod && graceEndMs > nowMs);
+  const effectiveAmountGhs = getEffectivePlanPriceGhs(selectedPlan.id, liveGrace);
 
   // Poll payment status every 3 seconds while waiting for MoMo PIN approval
   useEffect(() => {
@@ -382,7 +398,7 @@ export default function PaystackPaymentModal({
                 </h3>
                 <p className="text-xs text-neutral-500 leading-relaxed max-w-xs mx-auto">
                   {promptMessage ||
-                    `A payment prompt for GH₵ ${selectedPlan.amountGhs} has been sent to ${momoPhone}. Enter your Mobile Money PIN on your phone to unlock immediately.`}
+                    `A payment prompt for GH₵ ${effectiveAmountGhs} has been sent to ${momoPhone}. Enter your Mobile Money PIN on your phone to unlock immediately.`}
                 </p>
               </div>
 
@@ -602,6 +618,17 @@ export default function PaystackPaymentModal({
           ) : (
             /* Authenticated Direct MoMo Charge Form */
             <form onSubmit={handleStartCharge} className="space-y-4">
+              {liveGrace && (
+                <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-neutral-800 font-medium">
+                    Grace offer · Monthly GH₵ {GRACE_MONTHLY_PRICE_GHS} (Save GH₵ {GRACE_MONTHLY_DISCOUNT_GHS})
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-neutral-950 shrink-0">
+                    {formatGraceCountdown(liveGraceMsRemaining, true)}
+                  </span>
+                </div>
+              )}
+
               {/* 1. Plan Picker */}
               <div className="space-y-1.5">
                 <label className="text-[11px] font-medium text-neutral-500">
@@ -610,6 +637,8 @@ export default function PaystackPaymentModal({
                 <div className="grid grid-cols-3 gap-2">
                   {PRICING_PLANS.map((plan) => {
                     const isSelected = selectedPlan.id === plan.id;
+                    const planPriceGhs = getEffectivePlanPriceGhs(plan.id, liveGrace);
+                    const isDiscountedMonthly = plan.id === 'monthly' && liveGrace;
                     return (
                       <button
                         key={plan.id}
@@ -633,22 +662,45 @@ export default function PaystackPaymentModal({
                               ? 'Term'
                               : 'Annual'}
                           </span>
-                          {plan.recommended && (
+                          {isDiscountedMonthly ? (
                             <span
                               className={`text-[9px] px-1.5 py-0.5 rounded font-medium ${
                                 isSelected
                                   ? 'bg-white/15 text-white'
-                                  : 'bg-neutral-100 text-neutral-700'
+                                  : 'bg-amber-100 text-amber-900'
                               }`}
                             >
-                              Best
+                              -GH₵ {GRACE_MONTHLY_DISCOUNT_GHS}
                             </span>
+                          ) : (
+                            plan.recommended && (
+                              <span
+                                className={`text-[9px] px-1.5 py-0.5 rounded font-medium ${
+                                  isSelected
+                                    ? 'bg-white/15 text-white'
+                                    : 'bg-neutral-100 text-neutral-700'
+                                }`}
+                              >
+                                Best
+                              </span>
+                            )
                           )}
                         </div>
                         <div className="mt-1.5">
-                          <span className="text-sm font-semibold tracking-tight block">
-                            GH₵ {plan.amountGhs}
-                          </span>
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="text-sm font-semibold tracking-tight">
+                              GH₵ {planPriceGhs}
+                            </span>
+                            {isDiscountedMonthly && (
+                              <span
+                                className={`text-[10px] line-through ${
+                                  isSelected ? 'text-neutral-400' : 'text-neutral-400'
+                                }`}
+                              >
+                                {plan.amountGhs}
+                              </span>
+                            )}
+                          </div>
                           <span
                             className={`text-[10px] block mt-0.5 ${
                               isSelected ? 'text-neutral-300' : 'text-neutral-400'
@@ -724,7 +776,7 @@ export default function PaystackPaymentModal({
                   </span>
                 </div>
                 <span className="text-sm font-semibold text-neutral-950 font-mono">
-                  GH₵ {selectedPlan.amountGhs}
+                  GH₵ {effectiveAmountGhs}
                 </span>
               </div>
 
@@ -747,7 +799,7 @@ export default function PaystackPaymentModal({
                 ) : (
                   <>
                     <Smartphone className="w-4 h-4" />
-                    <span>Pay GH₵ {selectedPlan.amountGhs}</span>
+                    <span>Pay GH₵ {effectiveAmountGhs}</span>
                     <ArrowRight className="w-3.5 h-3.5" />
                   </>
                 )}

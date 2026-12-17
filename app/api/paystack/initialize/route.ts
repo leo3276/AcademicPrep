@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getPaystackSecretKey } from '@/lib/paystackKeys';
 import { resolvePlanById } from '@/lib/momoConfig';
+import { getStudentFromRequest, normalizePhone } from '@/lib/serverAuth';
+import { findStudentByPhone } from '@/lib/dbService';
+import { evaluatePassStatus, getEffectivePlanPriceGhs } from '@/lib/passStatus';
 
 export async function POST(req: NextRequest) {
   try {
@@ -15,10 +18,23 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const plan = resolvePlanById(planId);
-    const amountPesewas = plan.amountGhs * 100;
+    const cleanPhone = normalizePhone(phoneNumber || '');
+    const sessionStudent = await getStudentFromRequest(req);
+    const studentRow = sessionStudent || (cleanPhone ? await findStudentByPhone(cleanPhone) : null);
+    const passStatus = studentRow
+      ? evaluatePassStatus({
+          hasFullAccessFlag: Boolean(studentRow.has_full_access),
+          accessExpiresAt:
+            typeof studentRow.access_expires_at === 'string' ? studentRow.access_expires_at : null,
+          accessType: typeof studentRow.access_type === 'string' ? studentRow.access_type : null,
+        })
+      : null;
 
-    const cleanPhone = (phoneNumber || '').replace(/\s+/g, '');
+    const plan = resolvePlanById(planId);
+    const effectiveAmountGhs = getEffectivePlanPriceGhs(plan.id, Boolean(passStatus?.isGracePeriod));
+    const graceDiscountApplied = plan.id === 'monthly' && Boolean(passStatus?.isGracePeriod);
+    const amountPesewas = effectiveAmountGhs * 100;
+
     const customerEmail = email || `student.${cleanPhone || Date.now()}@acadmicprep.com`;
     const ref = `PREP-${plan.id.toUpperCase()}-${Date.now()}-${Math.floor(Math.random() * 10000)}`;
 
@@ -38,6 +54,8 @@ export async function POST(req: NextRequest) {
           plan_id: plan.id,
           plan_label: plan.label,
           validity_days: plan.validityDays,
+          grace_discount_applied: graceDiscountApplied,
+          regular_amount_ghs: plan.amountGhs,
           custom_fields: [
             {
               display_name: 'Student Name',
@@ -78,7 +96,8 @@ export async function POST(req: NextRequest) {
       reference: initData.data.reference || ref,
       email: customerEmail,
       planId: plan.id,
-      amountGhs: plan.amountGhs,
+      amountGhs: effectiveAmountGhs,
+      graceDiscountApplied,
       validityDays: plan.validityDays,
     });
   } catch (err: any) {

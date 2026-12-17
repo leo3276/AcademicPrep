@@ -33,6 +33,7 @@ import {
 } from './apiClient';
 import { JHS_CURRICULUM_TOPICS } from './curriculumData';
 import { SHS_CURRICULUM_TOPICS } from './curriculumShsData';
+import { evaluatePassStatus, PassStatusInfo } from './passStatus';
 
 interface AuthContextType {
   student: Student | null;
@@ -42,6 +43,7 @@ interface AuthContextType {
   trialDaysRemaining: number;
   trialExpiresAt: string | null;
   hasFullAccess: boolean;
+  passStatus: PassStatusInfo;
   topicProgress: Record<string, StudentTopicProgress>;
   pins: AccessPin[];
   transactions: CashFlowTransaction[];
@@ -146,6 +148,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pins, setPins] = useState<AccessPin[]>([]);
   const [transactions, setTransactions] = useState<CashFlowTransaction[]>([]);
   const [weeklyExamAttempts, setWeeklyExamAttempts] = useState<WeeklyExamAttempt[]>([]);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
 
   useEffect(() => {
     let isMounted = true;
@@ -442,21 +445,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return Object.keys(topicProgress).filter((id) => topicProgress[id]?.completed).length;
   };
 
-  const isPaidVip = useMemo(() => {
-    return Boolean(
-      student?.hasFullAccess &&
-      student.accessType !== 'Free Trial' &&
-      (!student.accessExpiresAt || new Date(student.accessExpiresAt).getTime() > Date.now())
-    );
-  }, [student]);
+  useEffect(() => {
+    if (!student?.accessExpiresAt) return;
+    setNowTick(Date.now());
+    const interval = setInterval(() => {
+      setNowTick(Date.now());
+    }, 15000);
+    return () => clearInterval(interval);
+  }, [student?.accessExpiresAt]);
 
-  const hasFullAccess = Boolean(isPaidVip);
+  const passStatus = useMemo(
+    () =>
+      evaluatePassStatus({
+        hasFullAccessFlag: student?.hasFullAccess,
+        accessExpiresAt: student?.accessExpiresAt || null,
+        accessType: student?.accessType || null,
+        nowMs: nowTick,
+      }),
+    [student?.hasFullAccess, student?.accessExpiresAt, student?.accessType, nowTick]
+  );
+
+  const hasFullAccess = Boolean(passStatus.hasFullAccess);
 
   const effectiveStudent: Student | null = student
     ? {
         ...student,
-        hasFullAccess: isPaidVip,
-        accessType: isPaidVip ? 'Full Pass' : 'Free Trial',
+        hasFullAccess: passStatus.hasFullAccess,
+        accessType:
+          passStatus.state === 'grace'
+            ? 'Grace Period'
+            : passStatus.state === 'expired'
+            ? 'Expired'
+            : passStatus.hasFullAccess
+            ? 'Full Pass'
+            : 'Free Trial',
+        graceEndsAt: passStatus.graceEndsAt,
+        isGracePeriod: passStatus.isGracePeriod,
       }
     : null;
 
@@ -588,14 +612,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       writeLocalStorage(`academicprep_progress_${studentPhone}`, nextState);
 
       const allCompleted = Object.keys(nextState).filter((id) => nextState[id]?.completed);
-      const isExpired = student.accessExpiresAt
-        ? new Date(student.accessExpiresAt).getTime() <= Date.now()
-        : false;
+      const latestStatus = evaluatePassStatus({
+        hasFullAccessFlag: student.hasFullAccess,
+        accessExpiresAt: student.accessExpiresAt || null,
+        accessType: student.accessType || null,
+      });
 
       const updatedStudent: Student = {
         ...student,
-        hasFullAccess: isExpired ? false : student.hasFullAccess,
-        accessType: isExpired ? 'Expired' : student.accessType,
+        hasFullAccess: latestStatus.hasFullAccess,
+        accessType:
+          latestStatus.state === 'grace'
+            ? 'Grace Period'
+            : latestStatus.state === 'expired'
+            ? 'Expired'
+            : latestStatus.hasFullAccess
+            ? 'Full Pass'
+            : 'Free Trial',
+        graceEndsAt: latestStatus.graceEndsAt,
+        isGracePeriod: latestStatus.isGracePeriod,
         completedTopicIds: allCompleted,
         topicsCompletedCount: allCompleted.length,
         lastActiveAt: new Date().toISOString(),
@@ -707,6 +742,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         trialDaysRemaining,
         trialExpiresAt,
         hasFullAccess,
+        passStatus,
         topicProgress,
         pins,
         transactions,

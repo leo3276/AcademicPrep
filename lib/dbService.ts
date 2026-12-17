@@ -2,6 +2,10 @@ import fs from 'fs';
 import path from 'path';
 import { supabaseAdmin, isSupabaseConfigured } from './supabaseClient';
 import { buildTopicProgressWrite } from './topicProgressWrite';
+import {
+  evaluatePassStatus,
+  LEGACY_PASS_EXPIRY_CUTOFF_ISO,
+} from './passStatus';
 
 /**
  * SERVER-ONLY DATA ACCESS LAYER.
@@ -35,6 +39,8 @@ export interface SafeStudent {
   hasFullAccess: boolean;
   accessType: string;
   accessExpiresAt: string | null;
+  graceEndsAt: string | null;
+  isGracePeriod: boolean;
   completedTopicIds: string[];
   topicsCompletedCount: number;
   avgScorePercentage: number;
@@ -42,35 +48,32 @@ export interface SafeStudent {
   createdAt: string;
 }
 
-// Passes granted before the 2026-11-10 pricing rollout (expiry < 2026-12-10T06:50:00Z)
-// are legacy unverified unlocks and are reset to Free Account status.
-const LEGACY_PASS_EXPIRY_CUTOFF_ISO = '2026-12-10T06:50:00.000Z';
-const LEGACY_PASS_EXPIRY_CUTOFF_MS = new Date(LEGACY_PASS_EXPIRY_CUTOFF_ISO).getTime();
-
-/**
- * Convert a database row to the client-facing shape, deriving live access
- * state from access_expires_at so a lapsed subscription never reports as VIP.
- */
 export function toSafeStudent(row: Record<string, any>): SafeStudent {
-  const rawExpiresAt = row.access_expires_at || null;
-  const expiryMs = rawExpiresAt ? new Date(rawExpiresAt).getTime() : 0;
-  const isLegacyUnverified = !rawExpiresAt || expiryMs < LEGACY_PASS_EXPIRY_CUTOFF_MS;
-  const expiresAt = isLegacyUnverified ? null : rawExpiresAt;
-  const isExpired = expiresAt ? expiryMs <= Date.now() : false;
-  const hasFullAccess = !isLegacyUnverified && Boolean(row.has_full_access) && !isExpired;
+  const status = evaluatePassStatus({
+    hasFullAccessFlag: Boolean(row.has_full_access),
+    accessExpiresAt: row.access_expires_at || null,
+    accessType: row.access_type || null,
+  });
+
+  const mappedAccessType =
+    status.state === 'free'
+      ? 'Free Trial'
+      : status.state === 'grace'
+      ? 'Grace Period'
+      : status.state === 'expired'
+      ? 'Expired'
+      : 'Full Pass';
 
   return {
     id: row.id,
     phoneNumber: row.phone_number,
     fullName: row.full_name,
     currentLevel: row.current_level || 'JHS 1',
-    hasFullAccess,
-    accessType: isLegacyUnverified
-      ? 'Free Trial'
-      : isExpired
-      ? 'Expired'
-      : row.access_type || (hasFullAccess ? 'Full Pass' : 'Free Trial'),
-    accessExpiresAt: expiresAt,
+    hasFullAccess: status.hasFullAccess,
+    accessType: mappedAccessType,
+    accessExpiresAt: status.accessExpiresAt,
+    graceEndsAt: status.graceEndsAt,
+    isGracePeriod: status.isGracePeriod,
     completedTopicIds: row.completed_topic_ids || [],
     topicsCompletedCount: row.topics_completed_count || 0,
     avgScorePercentage: row.avg_score_percentage || 0,
@@ -238,17 +241,27 @@ export async function fetchStudentsForAdmin(): Promise<any[]> {
 
   const nowMs = Date.now();
   return allRows.map((s: any) => {
-    const rawExpires = s.access_expires_at || null;
-    const expiryMs = rawExpires ? new Date(rawExpires).getTime() : 0;
-    const isLegacy = !rawExpires || expiryMs < LEGACY_PASS_EXPIRY_CUTOFF_MS;
-    const isExpired = !isLegacy && expiryMs <= nowMs;
+    const status = evaluatePassStatus({
+      hasFullAccessFlag: true,
+      accessExpiresAt: s.access_expires_at || null,
+      accessType: s.access_type || null,
+      nowMs,
+    });
+    const accessType =
+      status.state === 'free'
+        ? 'Free Trial'
+        : status.state === 'grace'
+        ? 'Grace Period'
+        : status.state === 'expired'
+        ? 'Expired'
+        : 'Full Pass';
     return {
       id: s.id,
       phone: s.phone_number,
       name: s.full_name,
       level: s.current_level,
-      accessType: isLegacy ? 'Free Trial' : isExpired ? 'Expired' : 'Full Pass',
-      accessExpiresAt: isLegacy ? null : rawExpires,
+      accessType,
+      accessExpiresAt: status.accessExpiresAt,
       lastActive: s.last_active_at,
       topicsCompleted: s.topics_completed_count || 0,
       completedTopicIds: s.completed_topic_ids || [],
@@ -590,8 +603,8 @@ export async function adminRevokeAccess(phone: string): Promise<AdminAccessResul
     .from('students')
     .update({
       has_full_access: false,
-      access_type: 'Expired',
-      access_expires_at: new Date().toISOString(),
+      access_type: 'Free Trial',
+      access_expires_at: null,
       updated_at: new Date().toISOString(),
     })
     .eq('phone_number', phone)

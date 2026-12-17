@@ -15,6 +15,7 @@ import {
 } from '@/lib/adminStore';
 import { fetchStudents, adminGrantAccess, adminRevokeAccess } from '@/lib/apiClient';
 import { AdminStudentDetail, WebTrafficData } from '@/lib/types';
+import { evaluatePassStatus, formatGraceCountdown } from '@/lib/passStatus';
 import { getAllBeceYears, getAllWassceYears } from '@/lib/becePastQuestionsData';
 import { 
   UploadedPdfDocument, 
@@ -517,7 +518,7 @@ export default function AdminDashboardPage() {
 
   // Search & Filters
   const [studentSearch, setStudentSearch] = useState('');
-  const [studentAccessFilter, setStudentAccessFilter] = useState<'ALL' | 'Full Pass' | 'Free Trial' | 'Expired'>('ALL');
+  const [studentAccessFilter, setStudentAccessFilter] = useState<'ALL' | 'Full Pass' | 'Grace Period' | 'Free Trial' | 'Expired'>('ALL');
   const [topicSearchQuery, setTopicSearchQuery] = useState('');
   const [topicLevelFilter, setTopicLevelFilter] = useState<'ALL' | 'JHS 1' | 'JHS 2' | 'JHS 3' | 'SHS 1' | 'SHS 2' | 'SHS 3'>('ALL');
   const [topicSubjectFilter, setTopicSubjectFilter] = useState('ALL');
@@ -1594,47 +1595,63 @@ export default function AdminDashboardPage() {
 
   const reconciledStudents = students.map((s) => {
     const ps = paystackPassByPhone.get(s.phone);
-    if (ps) {
-      const expMs = new Date(ps.expiresAtIso).getTime();
-      const isActive = expMs > nowMs;
+    const sbExpMs = s.accessExpiresAt ? new Date(s.accessExpiresAt).getTime() : 0;
+    const psExpMs = ps?.expiresAtIso ? new Date(ps.expiresAtIso).getTime() : 0;
+    const maxValidMs = nowMs + 185 * 24 * 60 * 60 * 1000;
+
+    const validSbExpires =
+      s.accessExpiresAt && !Number.isNaN(sbExpMs) && sbExpMs <= maxValidMs
+        ? s.accessExpiresAt
+        : null;
+    const validPsExpires =
+      ps?.expiresAtIso && !Number.isNaN(psExpMs) && psExpMs <= maxValidMs
+        ? ps.expiresAtIso
+        : null;
+
+    const chosenExpires =
+      validSbExpires && validPsExpires
+        ? new Date(validPsExpires).getTime() > new Date(validSbExpires).getTime()
+          ? validPsExpires
+          : validSbExpires
+        : validSbExpires || validPsExpires;
+
+    if (!chosenExpires) {
       return {
         ...s,
-        accessType: (isActive ? 'Full Pass' : 'Expired') as AdminStudentDetail['accessType'],
-        accessExpiresAt: ps.expiresAtIso,
-        paidAtIso: ps.paidAtIso,
-        planDays: ps.planDays,
+        accessType: 'Free Trial' as AdminStudentDetail['accessType'],
+        accessExpiresAt: undefined,
+        paidAtIso: ps?.paidAtIso,
+        planDays: ps?.planDays,
       };
     }
-    // Non-Paystack student: check live expiry against present time
-    if (s.accessExpiresAt) {
-      const expMs = new Date(s.accessExpiresAt).getTime();
-      const maxValidMs = nowMs + 185 * 24 * 60 * 60 * 1000;
-      if (Number.isNaN(expMs) || expMs > maxValidMs) {
-        return {
-          ...s,
-          accessType: 'Free Trial' as AdminStudentDetail['accessType'],
-          accessExpiresAt: undefined,
-          paidAtIso: undefined as string | undefined,
-          planDays: undefined as number | undefined,
-        };
-      }
-      return {
-        ...s,
-        accessType: (expMs > nowMs ? 'Full Pass' : 'Expired') as AdminStudentDetail['accessType'],
-        paidAtIso: undefined as string | undefined,
-        planDays: undefined as number | undefined,
-      };
-    }
+
+    const status = evaluatePassStatus({
+      hasFullAccessFlag: true,
+      accessExpiresAt: chosenExpires,
+      nowMs,
+    });
+
+    const accessType: AdminStudentDetail['accessType'] =
+      status.state === 'free'
+        ? 'Free Trial'
+        : status.state === 'grace'
+        ? 'Grace Period'
+        : status.state === 'expired'
+        ? 'Expired'
+        : 'Full Pass';
+
     return {
       ...s,
-      paidAtIso: undefined as string | undefined,
-      planDays: undefined as number | undefined,
+      accessType,
+      accessExpiresAt: status.accessExpiresAt || undefined,
+      paidAtIso: ps?.paidAtIso,
+      planDays: ps?.planDays,
     };
   });
 
   const jhs3TopicsCount = JHS_CURRICULUM_TOPICS.filter(t => t.level === 'JHS 3').length;
   const totalTopicsAvailable = JHS_CURRICULUM_TOPICS.length;
-  const activePaidStudentsCount = reconciledStudents.filter(s => s.accessType === 'Full Pass').length;
+  const activePaidStudentsCount = reconciledStudents.filter(s => s.accessType === 'Full Pass' || s.accessType === 'Grace Period').length;
   const freeTrialStudentsCount = reconciledStudents.filter(s => s.accessType === 'Free Trial').length;
   const expiredStudentsCount = reconciledStudents.filter(s => s.accessType === 'Expired').length;
   const totalCompletedTopicsSum = reconciledStudents.reduce((acc, s) => acc + s.topicsCompleted, 0);
@@ -2377,8 +2394,8 @@ export default function AdminDashboardPage() {
                 />
               </div>
 
-              <div className="flex items-center gap-1.5">
-                {(['ALL', 'Full Pass', 'Free Trial', 'Expired'] as const).map((filter) => (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(['ALL', 'Full Pass', 'Grace Period', 'Free Trial', 'Expired'] as const).map((filter) => (
                   <button
                     key={filter}
                     onClick={() => setStudentAccessFilter(filter)}
@@ -2436,6 +2453,11 @@ export default function AdminDashboardPage() {
                                 Full Pass
                               </span>
                             )}
+                            {st.accessType === 'Grace Period' && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-amber-50 text-amber-800 border border-amber-200">
+                                Grace Period
+                              </span>
+                            )}
                             {st.accessType === 'Free Trial' && (
                               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium bg-slate-100 text-slate-600">
                                 Free Trial
@@ -2450,6 +2472,11 @@ export default function AdminDashboardPage() {
                           <td className="px-4 py-3 font-mono text-slate-600">
                             {st.accessExpiresAt ? (() => {
                               const expDate = new Date(st.accessExpiresAt);
+                              const passStatus = evaluatePassStatus({
+                                hasFullAccessFlag: true,
+                                accessExpiresAt: st.accessExpiresAt,
+                                nowMs,
+                              });
                               const ms = expDate.getTime() - nowMs;
                               const fmtShort: Intl.DateTimeFormatOptions = {
                                 day: '2-digit',
@@ -2463,7 +2490,24 @@ export default function AdminDashboardPage() {
                               const paidText = st.paidAtIso
                                 ? new Date(st.paidAtIso).toLocaleString('en-GB', fmtShort)
                                 : null;
-                              if (ms <= 0) {
+                              if (passStatus.state === 'grace') {
+                                return (
+                                  <div>
+                                    <span className="text-amber-700 font-sans font-semibold text-xs block">
+                                      Grace: {formatGraceCountdown(passStatus.msUntilGraceEnds)} left (GH₵ 25 offer)
+                                    </span>
+                                    {paidText && (
+                                      <span className="text-[10px] text-slate-400 block">
+                                        Paid: {paidText}
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] text-amber-600 block">
+                                      Pass ended: {exactExpiry}
+                                    </span>
+                                  </div>
+                                );
+                              }
+                              if (passStatus.state === 'expired') {
                                 const daysAgo = Math.floor(Math.abs(ms) / (1000 * 60 * 60 * 24));
                                 return (
                                   <div>

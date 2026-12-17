@@ -293,11 +293,12 @@ export async function markPaymentSuccess(params: {
       validityDays: plan.validityDays,
     }).catch(() => null);
 
+    const actualAmountGhs = Math.round(resolvedAmountPesewas / 100) || plan.amountGhs;
     const claimRes = await recordVerifiedPaystackPayment({
       reference: params.reference,
       studentPhone: resolvedPhone,
       studentName: resolvedName,
-      amountGhs: plan.amountGhs,
+      amountGhs: actualAmountGhs,
       planId: plan.id,
       validityDays: plan.validityDays,
       paidAt: params.paidAt,
